@@ -10,7 +10,10 @@ use std::{
     time::Duration,
 };
 
-use gpui::{px, App, Context, FocusHandle, Focusable, ListAlignment, ListState, Timer};
+use gpui::{
+    px, App, Context, FocusHandle, Focusable, ListAlignment, ListOffset, ListState, Pixels, Timer,
+    UniformListScrollHandle,
+};
 use libsqlite3_sys as sqlite;
 use serde::{Deserialize, Serialize};
 
@@ -40,6 +43,18 @@ pub enum ConnectionState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InputTarget {
     Composer,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrollbarTarget {
+    ChatList,
+    MessageList,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ScrollbarDrag {
+    pub target: ScrollbarTarget,
+    pub thumb_offset: Pixels,
 }
 
 #[derive(Debug, Default)]
@@ -597,7 +612,9 @@ pub struct WhatsAppViewer {
     pub qr_timeout_secs: Option<u64>,
     pub chat: ChatStore,
     pub command_status: Option<String>,
+    pub chat_list_scroll_handle: UniformListScrollHandle,
     pub message_list_state: ListState,
+    pub scrollbar_drag: Option<ScrollbarDrag>,
     rendered_message_chat: Option<String>,
     events_rx: Receiver<AppEvent>,
     command_tx: RuntimeCommandSender,
@@ -627,7 +644,9 @@ impl WhatsAppViewer {
             qr_timeout_secs: None,
             chat,
             command_status,
-            message_list_state: ListState::new(0, ListAlignment::Top, px(600.0)),
+            chat_list_scroll_handle: UniformListScrollHandle::new(),
+            message_list_state: ListState::new(0, ListAlignment::Bottom, px(600.0)),
+            scrollbar_drag: None,
             rendered_message_chat: None,
             events_rx,
             command_tx,
@@ -648,6 +667,13 @@ impl WhatsAppViewer {
     pub fn select_chat(&mut self, jid: String) {
         self.chat.select_chat(jid);
         self.save_chat_cache();
+    }
+
+    pub fn scroll_to_latest_messages(&mut self) {
+        self.message_list_state.scroll_to(ListOffset {
+            item_ix: self.chat.selected_message_count(),
+            offset_in_item: px(0.0),
+        });
     }
 
     fn invalidate_message_row(&mut self, chat_jid: &str, message_id: &str) {

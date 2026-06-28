@@ -1,13 +1,18 @@
 use gpui::{
     canvas, div, fill, list, point, prelude::*, px, rgb, size, uniform_list, AnyElement, Bounds,
-    Context, ElementId, KeyDownEvent, MouseButton, Rgba, SharedString, Window,
+    Context, ElementId, KeyDownEvent, ListState, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, Rgba, ScrollHandle, SharedString, Window,
 };
 
 use crate::{
-    app_state::{ConnectionState, InputTarget, WhatsAppViewer},
+    app_state::{ConnectionState, InputTarget, ScrollbarDrag, ScrollbarTarget, WhatsAppViewer},
     model::{ChatSummary, ComposeMode, MessageStatus, TextMessage},
     qr::QrMatrix,
 };
+
+const SCROLLBAR_INSET: f32 = 6.0;
+const SCROLLBAR_MIN_THUMB_HEIGHT: f32 = 36.0;
+const SCROLLBAR_WIDTH: f32 = 5.0;
 
 enum QrRender {
     Matrix(QrMatrix),
@@ -82,9 +87,11 @@ impl Render for WhatsAppViewer {
                         div()
                             .flex()
                             .flex_col()
+                            .flex_none()
                             .w(px(330.0))
                             .min_w(px(280.0))
                             .h_full()
+                            .overflow_hidden()
                             .bg(palette.panel)
                             .border_r_1()
                             .border_color(palette.border)
@@ -329,27 +336,36 @@ fn chat_list(
             .child("No chats yet")
             .into_any_element()
     } else {
-        uniform_list(
-            "chat-list",
-            chat_count,
-            cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
-                range
-                    .filter_map(|index| {
-                        let chat = this.chat.chats.get(index)?;
-                        Some(chat_row(
-                            index,
-                            chat,
-                            this.chat.selected_chat.as_deref() == Some(chat.jid.as_str()),
-                            palette,
-                            cx,
-                        ))
-                    })
-                    .collect::<Vec<_>>()
-            }),
-        )
-        .flex_grow()
-        .min_h(px(0.0))
-        .into_any_element()
+        div()
+            .id("chat-list")
+            .relative()
+            .flex_grow()
+            .min_h(px(0.0))
+            .overflow_hidden()
+            .child(
+                uniform_list(
+                    "chat-list-items",
+                    chat_count,
+                    cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
+                        range
+                            .filter_map(|index| {
+                                let chat = this.chat.chats.get(index)?;
+                                Some(chat_row(
+                                    index,
+                                    chat,
+                                    this.chat.selected_chat.as_deref() == Some(chat.jid.as_str()),
+                                    palette,
+                                    cx,
+                                ))
+                            })
+                            .collect::<Vec<_>>()
+                    }),
+                )
+                .size_full()
+                .track_scroll(app.chat_list_scroll_handle.clone()),
+            )
+            .child(chat_list_scrollbar(app, palette, cx))
+            .into_any_element()
     }
 }
 
@@ -382,9 +398,12 @@ fn chat_row(
         .flex()
         .flex_col()
         .gap(px(4.0))
+        .w_full()
+        .min_w(px(0.0))
         .h(px(58.0))
         .px(px(10.0))
         .py(px(9.0))
+        .overflow_hidden()
         .border_b_1()
         .border_color(palette.border)
         .bg(if selected {
@@ -417,6 +436,8 @@ fn chat_row(
                 )
                 .child(
                     div()
+                        .flex_shrink_0()
+                        .max_w(px(82.0))
                         .text_color(palette.text_muted)
                         .text_xs()
                         .truncate()
@@ -425,6 +446,8 @@ fn chat_row(
                 .when(unread > 0, |this| {
                     this.child(
                         div()
+                            .flex_shrink_0()
+                            .max_w(px(44.0))
                             .h(px(18.0))
                             .px(px(6.0))
                             .flex()
@@ -657,8 +680,10 @@ fn message_list(
     } else {
         div()
             .id("message-list")
+            .relative()
             .flex_grow()
             .min_h(px(0.0))
+            .overflow_hidden()
             .child(
                 list(
                     app.message_list_state.clone(),
@@ -680,8 +705,320 @@ fn message_list(
                 .size_full()
                 .p(px(12.0)),
             )
+            .child(message_list_scrollbar(app, palette, cx))
+            .child(latest_messages_button(app, palette, cx))
             .into_any_element()
     }
+}
+
+#[derive(Clone)]
+enum ScrollbarControl {
+    ChatList(ScrollHandle),
+    MessageList(ListState),
+}
+
+impl ScrollbarControl {
+    fn metrics(&self, viewport_bounds: Bounds<Pixels>) -> Option<ScrollbarMetrics> {
+        let (max_offset, scroll_offset) = match self {
+            Self::ChatList(handle) => (handle.max_offset().height, -handle.offset().y),
+            Self::MessageList(state) => (
+                state.max_offset_for_scrollbar().height,
+                -state.scroll_px_offset_for_scrollbar().y,
+            ),
+        };
+
+        scrollbar_metrics(
+            viewport_bounds.top(),
+            viewport_bounds.size.height,
+            max_offset,
+            scroll_offset,
+        )
+    }
+
+    fn drag_started(&self) {
+        if let Self::MessageList(state) = self {
+            state.scrollbar_drag_started();
+        }
+    }
+
+    fn drag_ended(&self) {
+        if let Self::MessageList(state) = self {
+            state.scrollbar_drag_ended();
+        }
+    }
+
+    fn set_scroll_offset(&self, offset_y: Pixels) {
+        match self {
+            Self::ChatList(handle) => handle.set_offset(point(px(0.0), -offset_y)),
+            Self::MessageList(state) => state.set_offset_from_scrollbar(point(px(0.0), offset_y)),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ScrollbarMetrics {
+    viewport_top: Pixels,
+    viewport_height: Pixels,
+    max_offset: Pixels,
+    thumb_top: Pixels,
+    thumb_height: Pixels,
+}
+
+fn chat_list_scrollbar(
+    app: &WhatsAppViewer,
+    palette: Palette,
+    cx: &mut Context<WhatsAppViewer>,
+) -> AnyElement {
+    let handle = app.chat_list_scroll_handle.0.borrow().base_handle.clone();
+
+    scrollbar_overlay(
+        "chat-list-scrollbar",
+        ScrollbarTarget::ChatList,
+        ScrollbarControl::ChatList(handle),
+        palette,
+        cx,
+    )
+}
+
+fn message_list_scrollbar(
+    app: &WhatsAppViewer,
+    palette: Palette,
+    cx: &mut Context<WhatsAppViewer>,
+) -> AnyElement {
+    scrollbar_overlay(
+        "message-list-scrollbar",
+        ScrollbarTarget::MessageList,
+        ScrollbarControl::MessageList(app.message_list_state.clone()),
+        palette,
+        cx,
+    )
+}
+
+fn scrollbar_metrics(
+    viewport_top: Pixels,
+    viewport_height: Pixels,
+    max_offset: Pixels,
+    scroll_offset: Pixels,
+) -> Option<ScrollbarMetrics> {
+    if viewport_height <= px(0.0) || max_offset <= px(0.0) {
+        return None;
+    }
+
+    let track_height = (viewport_height - px(SCROLLBAR_INSET * 2.0)).max(px(0.0));
+    if track_height <= px(0.0) {
+        return None;
+    }
+
+    let content_height = viewport_height + max_offset;
+    let thumb_height = (track_height * (viewport_height / content_height))
+        .max(px(SCROLLBAR_MIN_THUMB_HEIGHT))
+        .min(track_height);
+    let travel = (track_height - thumb_height).max(px(0.0));
+    let progress = (scroll_offset.max(px(0.0)).min(max_offset) / max_offset).clamp(0.0, 1.0);
+
+    Some(ScrollbarMetrics {
+        viewport_top,
+        viewport_height,
+        max_offset,
+        thumb_top: px(SCROLLBAR_INSET) + travel * progress,
+        thumb_height,
+    })
+}
+
+fn scrollbar_overlay(
+    id: &'static str,
+    target: ScrollbarTarget,
+    control: ScrollbarControl,
+    palette: Palette,
+    cx: &mut Context<WhatsAppViewer>,
+) -> AnyElement {
+    let entity = cx.entity();
+    let down_control = control.clone();
+    let up_control = control.clone();
+    let move_control = control;
+
+    div()
+        .id(id)
+        .absolute()
+        .top(px(0.0))
+        .right(px(0.0))
+        .w(px(SCROLLBAR_INSET * 2.0 + SCROLLBAR_WIDTH))
+        .h_full()
+        .cursor_pointer()
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |canvas_bounds, _, window, _| {
+                    let thumb_color = palette.border_variant;
+                    let track_color = palette.surface;
+                    if let Some(metrics) = move_control.metrics(canvas_bounds) {
+                        window.paint_quad(
+                            fill(scrollbar_track_bounds(canvas_bounds), track_color)
+                                .corner_radii(px(SCROLLBAR_WIDTH / 2.0)),
+                        );
+                        window.paint_quad(
+                            fill(scrollbar_thumb_bounds(canvas_bounds, metrics), thumb_color)
+                                .corner_radii(px(SCROLLBAR_WIDTH / 2.0)),
+                        );
+                    }
+
+                    window.on_mouse_event({
+                        let entity = entity.clone();
+                        let control = down_control.clone();
+                        move |event: &MouseDownEvent, _, _, cx| {
+                            let Some(metrics) = control.metrics(canvas_bounds) else {
+                                return;
+                            };
+                            let thumb_bounds = scrollbar_thumb_bounds(canvas_bounds, metrics);
+                            if !thumb_bounds.contains(&event.position) {
+                                return;
+                            }
+
+                            let thumb_offset = event.position.y - thumb_bounds.origin.y;
+                            control.drag_started();
+                            entity.update(cx, |this, _| {
+                                this.scrollbar_drag = Some(ScrollbarDrag {
+                                    target,
+                                    thumb_offset,
+                                });
+                            })
+                        }
+                    });
+
+                    window.on_mouse_event({
+                        let entity = entity.clone();
+                        let control = up_control.clone();
+                        move |_: &MouseUpEvent, _, _, cx| {
+                            let active = entity
+                                .read(cx)
+                                .scrollbar_drag
+                                .is_some_and(|drag| drag.target == target);
+                            if !active {
+                                return;
+                            }
+
+                            control.drag_ended();
+                            entity.update(cx, |this, _| {
+                                this.scrollbar_drag = None;
+                            })
+                        }
+                    });
+
+                    window.on_mouse_event({
+                        let entity = entity.clone();
+                        let control = move_control.clone();
+                        move |event: &MouseMoveEvent, _, _, cx| {
+                            if !event.dragging() {
+                                return;
+                            }
+
+                            let Some(drag) = entity.read(cx).scrollbar_drag else {
+                                return;
+                            };
+                            if drag.target != target {
+                                return;
+                            }
+
+                            let Some(metrics) = control.metrics(canvas_bounds) else {
+                                return;
+                            };
+                            let offset_y = scrollbar_drag_offset(event.position.y, drag, metrics);
+                            control.set_scroll_offset(offset_y);
+                            cx.notify(entity.entity_id());
+                        }
+                    });
+                },
+            )
+            .size_full(),
+        )
+        .into_any_element()
+}
+
+fn scrollbar_track_bounds(canvas_bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+    Bounds::new(
+        point(
+            canvas_bounds.right() - px(SCROLLBAR_INSET + SCROLLBAR_WIDTH),
+            canvas_bounds.top() + px(SCROLLBAR_INSET),
+        ),
+        size(
+            px(SCROLLBAR_WIDTH),
+            (canvas_bounds.size.height - px(SCROLLBAR_INSET * 2.0)).max(px(0.0)),
+        ),
+    )
+}
+
+fn scrollbar_thumb_bounds(
+    canvas_bounds: Bounds<Pixels>,
+    metrics: ScrollbarMetrics,
+) -> Bounds<Pixels> {
+    Bounds::new(
+        point(
+            canvas_bounds.right() - px(SCROLLBAR_INSET + SCROLLBAR_WIDTH),
+            canvas_bounds.top() + metrics.thumb_top,
+        ),
+        size(px(SCROLLBAR_WIDTH), metrics.thumb_height),
+    )
+}
+
+fn scrollbar_drag_offset(
+    pointer_y: Pixels,
+    drag: ScrollbarDrag,
+    metrics: ScrollbarMetrics,
+) -> Pixels {
+    let track_top = px(SCROLLBAR_INSET);
+    let track_height = (metrics.viewport_height - px(SCROLLBAR_INSET * 2.0)).max(px(0.0));
+    let travel = (track_height - metrics.thumb_height).max(px(0.0));
+    if travel <= px(0.0) {
+        return px(0.0);
+    }
+
+    let pointer_y = pointer_y - metrics.viewport_top;
+    let thumb_top = (pointer_y - drag.thumb_offset)
+        .max(track_top)
+        .min(track_top + travel);
+    let progress = ((thumb_top - track_top) / travel).clamp(0.0, 1.0);
+    metrics.max_offset * progress
+}
+
+fn latest_messages_button(
+    app: &WhatsAppViewer,
+    palette: Palette,
+    cx: &mut Context<WhatsAppViewer>,
+) -> AnyElement {
+    let message_count = app.chat.selected_message_count();
+    let scroll_top = app.message_list_state.logical_scroll_top();
+    let is_at_latest = message_count == 0 || scroll_top.item_ix >= message_count;
+    if is_at_latest {
+        return div().id("latest-messages-btn").into_any_element();
+    }
+
+    div()
+        .id("latest-messages-btn")
+        .absolute()
+        .right(px(22.0))
+        .bottom(px(16.0))
+        .h(px(32.0))
+        .px(px(12.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.0))
+        .border_1()
+        .border_color(palette.border_variant)
+        .bg(palette.surface)
+        .text_color(palette.text)
+        .text_sm()
+        .cursor_pointer()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, window, cx| {
+                this.scroll_to_latest_messages();
+                this.focus_handle.focus(window);
+                cx.notify();
+            }),
+        )
+        .child("Latest")
+        .into_any_element()
 }
 
 fn message_row(
