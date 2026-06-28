@@ -177,6 +177,7 @@ impl ChatStore {
         self.compose_mode = ComposeMode::Reply(QuotedMessage {
             id: message.id,
             sender: message.sender,
+            sender_display_name: message.sender_display_name,
             text: message.text,
         });
         self.composer_text.clear();
@@ -645,6 +646,11 @@ mod tests {
             id: id.to_string(),
             chat_jid: chat_jid.to_string(),
             sender: sender.to_string(),
+            sender_display_name: if from_me {
+                "Me".to_string()
+            } else {
+                chat_title_from_jid(sender)
+            },
             from_me,
             timestamp: 10,
             text: text.to_string(),
@@ -729,6 +735,30 @@ mod tests {
 
         assert_eq!(store.messages.len(), 1);
         assert_eq!(store.messages[0].text, "one");
+    }
+
+    #[test]
+    fn reply_mode_keeps_sender_jid_and_display_name() {
+        let mut store = ChatStore::default();
+        let mut incoming = message(
+            "1203630@g.us",
+            "reply-target",
+            "123@s.whatsapp.net",
+            false,
+            "hi",
+        );
+        incoming.sender_display_name = "Ada".to_string();
+
+        store.merge_text_message(incoming);
+        store.select_chat("1203630@g.us".to_string());
+        store.select_message("reply-target".to_string());
+
+        assert!(store.start_reply());
+        let ComposeMode::Reply(quoted) = &store.compose_mode else {
+            panic!("expected reply mode");
+        };
+        assert_eq!(quoted.sender, "123@s.whatsapp.net");
+        assert_eq!(quoted.sender_display_name, "Ada");
     }
 
     #[test]

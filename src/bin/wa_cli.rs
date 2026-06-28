@@ -49,12 +49,10 @@ fn main() -> Result<()> {
                 );
             }
             AppEvent::TextMessage(message) => {
-                let sender = if message.from_me {
-                    "me".to_string()
-                } else {
-                    message.sender
-                };
-                println!("{sender}/{}: {}", message.chat_jid, message.text);
+                println!(
+                    "{}/{}: {}",
+                    message.sender_display_name, message.chat_jid, message.text
+                );
             }
             AppEvent::GroupMetadata { groups } => {
                 println!("Loaded {} participating groups", groups.len());

@@ -685,11 +685,7 @@ fn message_row(
     cx: &mut Context<WhatsAppViewer>,
 ) -> impl IntoElement {
     let message_id = message.id.clone();
-    let sender: SharedString = if message.from_me {
-        "Me".into()
-    } else {
-        message.sender.clone().into()
-    };
+    let sender: SharedString = message.sender_display_name.clone().into();
     let text: SharedString = message.text.clone().into();
     let status: SharedString = message_status_text(&message.status).into();
 
@@ -777,7 +773,9 @@ fn composer(
 ) -> impl IntoElement {
     let mode_label: Option<SharedString> = match &app.chat.compose_mode {
         ComposeMode::New => None,
-        ComposeMode::Reply(quoted) => Some(format!("Replying to {}", quoted.sender).into()),
+        ComposeMode::Reply(quoted) => {
+            Some(format!("Replying to {}", quoted.sender_display_name).into())
+        }
         ComposeMode::Edit { message_id } => Some(format!("Editing {message_id}").into()),
     };
     let send_label = if matches!(app.chat.compose_mode, ComposeMode::Edit { .. }) {

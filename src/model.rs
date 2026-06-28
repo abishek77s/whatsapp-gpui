@@ -38,6 +38,7 @@ pub struct TextMessage {
     pub id: String,
     pub chat_jid: String,
     pub sender: String,
+    pub sender_display_name: String,
     pub from_me: bool,
     pub timestamp: i64,
     pub text: String,
@@ -64,6 +65,7 @@ pub struct GroupChatMetadata {
 pub struct QuotedMessage {
     pub id: String,
     pub sender: String,
+    pub sender_display_name: String,
     pub text: String,
 }
 
@@ -90,5 +92,53 @@ pub fn chat_title_from_jid(jid: &str) -> String {
         jid.to_string()
     } else {
         user.to_string()
+    }
+}
+
+pub fn sender_display_name(sender_jid: &str, push_name: Option<&str>, from_me: bool) -> String {
+    if from_me {
+        return "Me".to_string();
+    }
+
+    push_name
+        .and_then(non_empty_trimmed)
+        .unwrap_or_else(|| chat_title_from_jid(sender_jid))
+}
+
+fn non_empty_trimmed(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sender_display_name_prefers_push_name() {
+        assert_eq!(
+            sender_display_name("123@s.whatsapp.net", Some(" Ada "), false),
+            "Ada"
+        );
+    }
+
+    #[test]
+    fn sender_display_name_falls_back_to_jid_user() {
+        assert_eq!(
+            sender_display_name("123@s.whatsapp.net", Some(" "), false),
+            "123"
+        );
+    }
+
+    #[test]
+    fn sender_display_name_labels_self_messages() {
+        assert_eq!(
+            sender_display_name("123@s.whatsapp.net", Some("Ada"), true),
+            "Me"
+        );
     }
 }

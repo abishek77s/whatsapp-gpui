@@ -22,8 +22,8 @@ use wa_rs::{
 };
 
 use crate::model::{
-    chat_title_from_jid, is_group_jid, GroupChatMetadata, IncomingChat, MessageStatus,
-    QuotedMessage, TextMessage,
+    chat_title_from_jid, is_group_jid, sender_display_name, GroupChatMetadata, IncomingChat,
+    MessageStatus, QuotedMessage, TextMessage,
 };
 
 pub type RuntimeCommandSender = UnboundedSender<RuntimeCommand>;
@@ -187,6 +187,7 @@ async fn process_command(
                 id,
                 chat_jid,
                 sender: "me".to_string(),
+                sender_display_name: "Me".to_string(),
                 from_me: true,
                 timestamp: now_unix_secs(),
                 text,
@@ -206,6 +207,7 @@ async fn process_command(
                 id,
                 chat_jid,
                 sender: "me".to_string(),
+                sender_display_name: "Me".to_string(),
                 from_me: true,
                 timestamp: now_unix_secs(),
                 text,
@@ -325,14 +327,20 @@ async fn dispatch_event(event: Event, client: Arc<Client>, sender: &Sender<AppEv
                 return;
             }
 
+            let sender_jid = info.source.sender.to_string();
+            let from_me = info.source.is_from_me;
+            let sender_display_name =
+                sender_display_name(&sender_jid, Some(&info.push_name), from_me);
+
             let _ = sender.send(AppEvent::TextMessage(TextMessage {
                 id: message_id,
                 chat_jid,
-                sender: info.source.sender.to_string(),
-                from_me: info.source.is_from_me,
+                sender: sender_jid,
+                sender_display_name,
+                from_me,
                 timestamp: info.timestamp.timestamp(),
                 text: text.to_string(),
-                status: if info.source.is_from_me {
+                status: if from_me {
                     MessageStatus::Sent
                 } else {
                     MessageStatus::Received
@@ -412,11 +420,14 @@ fn text_message_from_web_message(
             .or_else(|| web_message.participant.clone())
             .unwrap_or_else(|| chat_jid.clone())
     };
+    let sender_display_name =
+        sender_display_name(&sender, web_message.push_name.as_deref(), from_me);
 
     Some(TextMessage {
         id,
         chat_jid,
         sender,
+        sender_display_name,
         from_me,
         timestamp: web_message.message_timestamp.unwrap_or(0) as i64,
         text: text.to_string(),
