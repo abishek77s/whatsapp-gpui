@@ -7270,6 +7270,8 @@ dependencies = [
  "gpui",
  "log",
  "qrcode",
+ "serde",
+ "serde_json",
  "tokio",
  "wa-rs",
 ]

@@ -1,12 +1,15 @@
 use std::{
     cmp::Ordering,
     collections::{HashMap, HashSet},
+    fs, io,
     ops::Range,
+    path::Path,
     sync::mpsc::{self, Receiver, TryRecvError},
     time::Duration,
 };
 
 use gpui::{px, App, Context, FocusHandle, Focusable, ListAlignment, ListState, Timer};
+use serde::{Deserialize, Serialize};
 
 use crate::{
     model::{
@@ -17,6 +20,8 @@ use crate::{
     qr::QrMatrix,
     runtime::{self, AppEvent, RuntimeCommand, RuntimeCommandSender, RuntimeConfig},
 };
+
+const CHAT_CACHE_PATH: &str = "whatsapp_chat_cache.json";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConnectionState {
@@ -49,6 +54,14 @@ pub struct ChatStore {
     seen_messages: HashSet<String>,
 }
 
+#[derive(Debug, Deserialize, Serialize)]
+struct PersistentChatStore {
+    version: u32,
+    chats: Vec<ChatSummary>,
+    messages: Vec<TextMessage>,
+    selected_chat: Option<String>,
+}
+
 impl Default for InputTarget {
     fn default() -> Self {
         Self::Composer
@@ -56,6 +69,38 @@ impl Default for InputTarget {
 }
 
 impl ChatStore {
+    fn from_persistent(persistent: PersistentChatStore) -> Self {
+        let mut store = Self {
+            chats: persistent.chats,
+            messages: persistent.messages,
+            selected_chat: persistent.selected_chat,
+            ..Default::default()
+        };
+
+        store.sort_messages();
+        store.rebuild_message_index();
+        store.rebuild_seen_messages();
+        store.sort_chats();
+        if store
+            .selected_chat
+            .as_deref()
+            .is_some_and(|jid| !store.chats.iter().any(|chat| chat.jid == jid))
+        {
+            store.selected_chat = None;
+        }
+        store.select_first_chat_if_needed();
+        store
+    }
+
+    fn to_persistent(&self) -> PersistentChatStore {
+        PersistentChatStore {
+            version: 1,
+            chats: self.chats.clone(),
+            messages: self.messages.clone(),
+            selected_chat: self.selected_chat.clone(),
+        }
+    }
+
     pub fn import_history_chat(&mut self, chat: IncomingChat) -> usize {
         let IncomingChat {
             jid: chat_jid,
@@ -459,6 +504,14 @@ impl ChatStore {
         }
     }
 
+    fn rebuild_seen_messages(&mut self) {
+        self.seen_messages.clear();
+        for message in &self.messages {
+            self.seen_messages
+                .insert(message_key(&message.chat_jid, &message.id, &message.sender));
+        }
+    }
+
     fn select_first_chat_if_needed(&mut self) {
         if self.selected_chat.is_none() {
             if let Some(first_chat) = self.chats.first() {
@@ -503,6 +556,14 @@ impl WhatsAppViewer {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let (events_tx, events_rx) = mpsc::channel();
         let command_tx = runtime::spawn_runtime(RuntimeConfig::default(), events_tx);
+        let (chat, command_status) = match load_chat_cache(CHAT_CACHE_PATH) {
+            Ok(Some(chat)) => (chat, Some("Loaded cached chats".to_string())),
+            Ok(None) => (ChatStore::default(), None),
+            Err(error) => (
+                ChatStore::default(),
+                Some(format!("Chat cache load failed: {error}")),
+            ),
+        };
         Self::start_event_loop(cx);
 
         Self {
@@ -512,8 +573,8 @@ impl WhatsAppViewer {
             qr_matrix: None,
             qr_render_error: None,
             qr_timeout_secs: None,
-            chat: ChatStore::default(),
-            command_status: None,
+            chat,
+            command_status,
             message_list_state: ListState::new(0, ListAlignment::Top, px(600.0)),
             rendered_message_chat: None,
             events_rx,
@@ -530,6 +591,11 @@ impl WhatsAppViewer {
         } else {
             sync_list_count(&self.message_list_state, message_count);
         }
+    }
+
+    pub fn select_chat(&mut self, jid: String) {
+        self.chat.select_chat(jid);
+        self.save_chat_cache();
     }
 
     fn invalidate_message_row(&mut self, chat_jid: &str, message_id: &str) {
@@ -654,7 +720,7 @@ impl WhatsAppViewer {
     }
 
     fn apply_event(&mut self, event: AppEvent) {
-        match event {
+        let should_persist = match event {
             AppEvent::Qr { code, timeout_secs } => {
                 self.qr_timeout_secs = Some(timeout_secs);
                 match qr::render_qr_matrix(&code) {
@@ -669,6 +735,7 @@ impl WhatsAppViewer {
                 }
                 self.qr_code = Some(code);
                 self.state = ConnectionState::WaitingForQr;
+                false
             }
             AppEvent::Connected => {
                 self.state = ConnectionState::Connected;
@@ -676,6 +743,7 @@ impl WhatsAppViewer {
                 self.qr_matrix = None;
                 self.qr_render_error = None;
                 self.qr_timeout_secs = None;
+                false
             }
             AppEvent::LoggedOut { reason } => {
                 self.state = ConnectionState::LoggedOut(reason);
@@ -683,9 +751,11 @@ impl WhatsAppViewer {
                 self.qr_matrix = None;
                 self.qr_render_error = None;
                 self.qr_timeout_secs = None;
+                false
             }
             AppEvent::Error { message } => {
                 self.state = ConnectionState::Error(message);
+                false
             }
             AppEvent::HistoryChat(chat) => {
                 let chat_jid = chat.jid.clone();
@@ -695,47 +765,89 @@ impl WhatsAppViewer {
                         .reset(self.chat.selected_message_count());
                 }
                 self.command_status = Some(format!("Imported {count} messages"));
+                true
             }
             AppEvent::TextMessage(message) => {
                 let chat_jid = message.chat_jid.clone();
                 let message_id = message.id.clone();
                 let selected = self.chat.selected_chat.as_deref() == Some(chat_jid.as_str());
-                if self.chat.merge_text_message(message) && selected {
+                let merged = self.chat.merge_text_message(message);
+                if merged && selected {
                     let index = self
                         .chat
                         .message_position(&chat_jid, &message_id)
                         .unwrap_or_else(|| self.message_list_state.item_count());
                     self.message_list_state.splice(index..index, 1);
                 }
+                merged
             }
             AppEvent::GroupMetadata { groups } => {
                 self.chat.apply_group_metadata(groups);
+                true
             }
             AppEvent::MessageEdited {
                 chat_jid,
                 message_id,
                 text,
             } => {
-                if self.chat.apply_edit(&chat_jid, &message_id, text) {
+                let applied = self.chat.apply_edit(&chat_jid, &message_id, text);
+                if applied {
                     self.invalidate_message_row(&chat_jid, &message_id);
                     self.command_status = Some("Edited".to_string());
                 }
+                applied
             }
             AppEvent::MessageDeleted {
                 chat_jid,
                 message_id,
             } => {
-                if self.chat.apply_delete(&chat_jid, &message_id) {
+                let applied = self.chat.apply_delete(&chat_jid, &message_id);
+                if applied {
                     self.invalidate_message_row(&chat_jid, &message_id);
                     self.chat.selected_message = None;
                     self.command_status = Some("Deleted".to_string());
                 }
+                applied
             }
             AppEvent::CommandFailed { action, message } => {
                 self.command_status = Some(format!("{action} failed: {message}"));
+                false
             }
+        };
+
+        if should_persist {
+            self.save_chat_cache();
         }
     }
+
+    fn save_chat_cache(&mut self) {
+        if let Err(error) = save_chat_cache(CHAT_CACHE_PATH, &self.chat) {
+            self.command_status = Some(format!("Chat cache save failed: {error}"));
+        }
+    }
+}
+
+fn load_chat_cache(path: impl AsRef<Path>) -> Result<Option<ChatStore>, String> {
+    let path = path.as_ref();
+    let data = match fs::read(path) {
+        Ok(data) => data,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+
+    let persistent =
+        serde_json::from_slice::<PersistentChatStore>(&data).map_err(|error| error.to_string())?;
+    Ok(Some(ChatStore::from_persistent(persistent)))
+}
+
+fn save_chat_cache(path: impl AsRef<Path>, chat: &ChatStore) -> Result<(), String> {
+    let path = path.as_ref();
+    let data =
+        serde_json::to_vec_pretty(&chat.to_persistent()).map_err(|error| error.to_string())?;
+    let temp_path = path.with_extension("json.tmp");
+    fs::write(&temp_path, data).map_err(|error| error.to_string())?;
+    fs::rename(&temp_path, path).map_err(|error| error.to_string())?;
+    Ok(())
 }
 
 fn sync_list_count(state: &ListState, new_count: usize) {
@@ -927,6 +1039,42 @@ mod tests {
             .unwrap();
         assert_eq!(deleted.status, MessageStatus::Deleted);
         assert_eq!(deleted.text, "This message was deleted");
+    }
+
+    #[test]
+    fn chat_cache_round_trips_messages_and_rebuilds_indexes() {
+        let path = std::env::temp_dir().join(format!(
+            "whatsapp-text-viewer-cache-{}.json",
+            std::process::id()
+        ));
+        let mut store = ChatStore::default();
+        let cached_message = message(
+            "123@s.whatsapp.net",
+            "cached",
+            "123@s.whatsapp.net",
+            false,
+            "hi",
+        );
+
+        store.import_history_chat(IncomingChat {
+            jid: "123@s.whatsapp.net".to_string(),
+            title: Some("Ada".to_string()),
+            is_group: false,
+            unread_count: 0,
+            messages: vec![cached_message.clone()],
+        });
+        store.select_chat("123@s.whatsapp.net".to_string());
+
+        save_chat_cache(&path, &store).unwrap();
+        let mut loaded = load_chat_cache(&path).unwrap().unwrap();
+        let _ = std::fs::remove_file(path);
+
+        assert_eq!(loaded.chats.len(), 1);
+        assert_eq!(loaded.messages.len(), 1);
+        assert_eq!(loaded.selected_chat.as_deref(), Some("123@s.whatsapp.net"));
+        assert_eq!(loaded.selected_message_count(), 1);
+        assert!(!loaded.merge_text_message(cached_message));
+        assert_eq!(loaded.messages.len(), 1);
     }
 
     #[test]

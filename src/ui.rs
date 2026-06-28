@@ -396,7 +396,7 @@ fn chat_row(
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, _, window, cx| {
-                this.chat.select_chat(jid.clone());
+                this.select_chat(jid.clone());
                 this.focus_handle.focus(window);
                 cx.notify();
             }),

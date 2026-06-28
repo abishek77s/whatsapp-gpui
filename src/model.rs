@@ -1,4 +1,6 @@
-#[derive(Clone, Debug, PartialEq, Eq)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct ChatSummary {
     pub jid: String,
     pub title: String,
@@ -23,7 +25,7 @@ impl ChatSummary {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub enum MessageStatus {
     Received,
     Sent,
@@ -33,7 +35,7 @@ pub enum MessageStatus {
     Deleted,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct TextMessage {
     pub id: String,
     pub chat_jid: String,
@@ -45,7 +47,7 @@ pub struct TextMessage {
     pub status: MessageStatus,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct IncomingChat {
     pub jid: String,
     pub title: Option<String>,
@@ -54,14 +56,14 @@ pub struct IncomingChat {
     pub messages: Vec<TextMessage>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct GroupChatMetadata {
     pub jid: String,
     pub title: String,
     pub participant_count: usize,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct QuotedMessage {
     pub id: String,
     pub sender: String,
@@ -69,7 +71,7 @@ pub struct QuotedMessage {
     pub text: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub enum ComposeMode {
     New,
     Reply(QuotedMessage),
