@@ -1,11 +1,12 @@
 use std::{
-    collections::HashSet,
+    cmp::Ordering,
+    collections::{HashMap, HashSet},
     ops::Range,
     sync::mpsc::{self, Receiver, TryRecvError},
     time::Duration,
 };
 
-use gpui::{App, Context, FocusHandle, Focusable, Timer};
+use gpui::{px, App, Context, FocusHandle, Focusable, ListAlignment, ListState, Timer};
 
 use crate::{
     model::{
@@ -43,6 +44,8 @@ pub struct ChatStore {
     pub active_input: InputTarget,
     pub cursor_pos: usize,
     pub selected_range: Option<Range<usize>>,
+    message_indices_by_chat: HashMap<String, Vec<usize>>,
+    message_index_by_chat_and_id: HashMap<String, HashMap<String, usize>>,
     seen_messages: HashSet<String>,
 }
 
@@ -54,25 +57,40 @@ impl Default for InputTarget {
 
 impl ChatStore {
     pub fn import_history_chat(&mut self, chat: IncomingChat) -> usize {
-        let title = chat
-            .title
+        let IncomingChat {
+            jid: chat_jid,
+            title,
+            is_group,
+            unread_count,
+            messages,
+        } = chat;
+        let title = title
             .filter(|title| !title.trim().is_empty())
-            .unwrap_or_else(|| chat_title_from_jid(&chat.jid));
-        self.ensure_chat(&chat.jid, Some(title), chat.is_group);
+            .unwrap_or_else(|| chat_title_from_jid(&chat_jid));
+        self.ensure_chat(&chat_jid, Some(title), is_group);
 
         let mut imported = 0;
-        for message in chat.messages {
-            if self.merge_text_message_with_unread(message, false) {
+        for message in messages {
+            let key = message_key(&message.chat_jid, &message.id, &message.sender);
+            if self.seen_messages.insert(key) {
+                self.messages.push(message);
                 imported += 1;
             }
+        }
+
+        if imported > 0 {
+            self.sort_messages();
+            self.rebuild_message_index();
+            self.refresh_chat_summary(&chat_jid);
+            self.select_first_chat_if_needed();
         }
 
         if let Some(summary) = self
             .chats
             .iter_mut()
-            .find(|summary| summary.jid == chat.jid)
+            .find(|summary| summary.jid == chat_jid)
         {
-            summary.unread_count = chat.unread_count;
+            summary.unread_count = unread_count;
         }
         self.sort_chats();
         imported
@@ -97,13 +115,10 @@ impl ChatStore {
     }
 
     pub fn apply_edit(&mut self, chat_jid: &str, message_id: &str, text: String) -> bool {
-        let Some(message) = self
-            .messages
-            .iter_mut()
-            .find(|message| message.chat_jid == chat_jid && message.id == message_id)
-        else {
+        let Some(index) = self.message_index(chat_jid, message_id) else {
             return false;
         };
+        let message = &mut self.messages[index];
 
         message.text = text;
         message.status = MessageStatus::Edited;
@@ -112,13 +127,10 @@ impl ChatStore {
     }
 
     pub fn apply_delete(&mut self, chat_jid: &str, message_id: &str) -> bool {
-        let Some(message) = self
-            .messages
-            .iter_mut()
-            .find(|message| message.chat_jid == chat_jid && message.id == message_id)
-        else {
+        let Some(index) = self.message_index(chat_jid, message_id) else {
             return false;
         };
+        let message = &mut self.messages[index];
 
         message.text = "This message was deleted".to_string();
         message.status = MessageStatus::Deleted;
@@ -153,9 +165,31 @@ impl ChatStore {
     pub fn selected_message(&self) -> Option<&TextMessage> {
         let chat_jid = self.selected_chat.as_deref()?;
         let message_id = self.selected_message.as_deref()?;
-        self.messages
+        let index = self.message_index(chat_jid, message_id)?;
+        self.messages.get(index)
+    }
+
+    pub fn selected_message_count(&self) -> usize {
+        self.selected_chat
+            .as_deref()
+            .and_then(|chat_jid| self.message_indices_by_chat.get(chat_jid))
+            .map_or(0, Vec::len)
+    }
+
+    pub fn selected_message_at(&self, index: usize) -> Option<&TextMessage> {
+        let chat_jid = self.selected_chat.as_deref()?;
+        let message_index = self.message_indices_by_chat.get(chat_jid)?.get(index)?;
+        self.messages.get(*message_index)
+    }
+
+    pub fn message_position(&self, chat_jid: &str, message_id: &str) -> Option<usize> {
+        self.message_indices_by_chat
+            .get(chat_jid)?
             .iter()
-            .find(|message| message.chat_jid == chat_jid && message.id == message_id)
+            .enumerate()
+            .find_map(|(position, index)| {
+                (self.messages.get(*index)?.id == message_id).then_some(position)
+            })
     }
 
     pub fn messages_for_selected_chat(&self) -> Vec<&TextMessage> {
@@ -163,9 +197,11 @@ impl ChatStore {
             return Vec::new();
         };
 
-        self.messages
-            .iter()
-            .filter(|message| message.chat_jid == chat_jid)
+        self.message_indices_by_chat
+            .get(chat_jid)
+            .into_iter()
+            .flatten()
+            .filter_map(|index| self.messages.get(*index))
             .collect()
     }
 
@@ -346,20 +382,11 @@ impl ChatStore {
         }
 
         let chat_jid = message.chat_jid.clone();
-        self.messages.push(message);
-        self.messages.sort_by(|left, right| {
-            left.timestamp
-                .cmp(&right.timestamp)
-                .then_with(|| left.id.cmp(&right.id))
-        });
+        self.insert_message_sorted(message);
+        self.rebuild_message_index();
 
         self.refresh_chat_summary(&chat_jid);
-
-        if self.selected_chat.is_none() {
-            if let Some(first_chat) = self.chats.first() {
-                self.selected_chat = Some(first_chat.jid.clone());
-            }
-        }
+        self.select_first_chat_if_needed();
 
         true
     }
@@ -382,24 +409,62 @@ impl ChatStore {
 
     fn refresh_chat_summary(&mut self, chat_jid: &str) {
         let Some(last) = self
-            .messages
-            .iter()
-            .filter(|message| message.chat_jid == chat_jid)
-            .max_by(|left, right| {
-                left.timestamp
-                    .cmp(&right.timestamp)
-                    .then_with(|| left.id.cmp(&right.id))
-            })
-            .cloned()
+            .message_indices_by_chat
+            .get(chat_jid)
+            .and_then(|indices| indices.last())
+            .and_then(|index| self.messages.get(*index))
         else {
             return;
         };
 
         if let Some(chat) = self.chats.iter_mut().find(|chat| chat.jid == chat_jid) {
-            chat.last_message = Some(last.text);
+            chat.last_message = Some(last.text.clone());
             chat.last_timestamp = last.timestamp;
         }
         self.sort_chats();
+    }
+
+    fn message_index(&self, chat_jid: &str, message_id: &str) -> Option<usize> {
+        self.message_index_by_chat_and_id
+            .get(chat_jid)?
+            .get(message_id)
+            .copied()
+    }
+
+    fn sort_messages(&mut self) {
+        self.messages.sort_by(compare_messages);
+    }
+
+    fn insert_message_sorted(&mut self, message: TextMessage) {
+        let index = self
+            .messages
+            .binary_search_by(|existing| compare_messages(existing, &message))
+            .unwrap_or_else(|index| index);
+        self.messages.insert(index, message);
+    }
+
+    fn rebuild_message_index(&mut self) {
+        self.message_indices_by_chat.clear();
+        self.message_index_by_chat_and_id.clear();
+        for (index, message) in self.messages.iter().enumerate() {
+            self.message_indices_by_chat
+                .entry(message.chat_jid.clone())
+                .or_default()
+                .push(index);
+            self.message_index_by_chat_and_id
+                .entry(message.chat_jid.clone())
+                .or_default()
+                .entry(message.id.clone())
+                .or_insert(index);
+        }
+    }
+
+    fn select_first_chat_if_needed(&mut self) {
+        if self.selected_chat.is_none() {
+            if let Some(first_chat) = self.chats.first() {
+                self.selected_chat = Some(first_chat.jid.clone());
+            }
+        }
     }
 
     fn sort_chats(&mut self) {
@@ -412,6 +477,12 @@ impl ChatStore {
     }
 }
 
+fn compare_messages(left: &TextMessage, right: &TextMessage) -> Ordering {
+    left.timestamp
+        .cmp(&right.timestamp)
+        .then_with(|| left.id.cmp(&right.id))
+}
+
 pub struct WhatsAppViewer {
     pub focus_handle: FocusHandle,
     pub state: ConnectionState,
@@ -421,6 +492,8 @@ pub struct WhatsAppViewer {
     pub qr_timeout_secs: Option<u64>,
     pub chat: ChatStore,
     pub command_status: Option<String>,
+    pub message_list_state: ListState,
+    rendered_message_chat: Option<String>,
     events_rx: Receiver<AppEvent>,
     command_tx: RuntimeCommandSender,
     worker_finished: bool,
@@ -441,9 +514,31 @@ impl WhatsAppViewer {
             qr_timeout_secs: None,
             chat: ChatStore::default(),
             command_status: None,
+            message_list_state: ListState::new(0, ListAlignment::Top, px(600.0)),
+            rendered_message_chat: None,
             events_rx,
             command_tx,
             worker_finished: false,
+        }
+    }
+
+    pub fn sync_scroll_lists(&mut self) {
+        let message_count = self.chat.selected_message_count();
+        if self.rendered_message_chat.as_deref() != self.chat.selected_chat.as_deref() {
+            self.message_list_state.reset(message_count);
+            self.rendered_message_chat = self.chat.selected_chat.clone();
+        } else {
+            sync_list_count(&self.message_list_state, message_count);
+        }
+    }
+
+    fn invalidate_message_row(&mut self, chat_jid: &str, message_id: &str) {
+        if self.chat.selected_chat.as_deref() != Some(chat_jid) {
+            return;
+        }
+
+        if let Some(index) = self.chat.message_position(chat_jid, message_id) {
+            self.message_list_state.splice(index..index + 1, 1);
         }
     }
 
@@ -593,11 +688,25 @@ impl WhatsAppViewer {
                 self.state = ConnectionState::Error(message);
             }
             AppEvent::HistoryChat(chat) => {
+                let chat_jid = chat.jid.clone();
                 let count = self.chat.import_history_chat(chat);
+                if count > 0 && self.chat.selected_chat.as_deref() == Some(chat_jid.as_str()) {
+                    self.message_list_state
+                        .reset(self.chat.selected_message_count());
+                }
                 self.command_status = Some(format!("Imported {count} messages"));
             }
             AppEvent::TextMessage(message) => {
-                self.chat.merge_text_message(message);
+                let chat_jid = message.chat_jid.clone();
+                let message_id = message.id.clone();
+                let selected = self.chat.selected_chat.as_deref() == Some(chat_jid.as_str());
+                if self.chat.merge_text_message(message) && selected {
+                    let index = self
+                        .chat
+                        .message_position(&chat_jid, &message_id)
+                        .unwrap_or_else(|| self.message_list_state.item_count());
+                    self.message_list_state.splice(index..index, 1);
+                }
             }
             AppEvent::GroupMetadata { groups } => {
                 self.chat.apply_group_metadata(groups);
@@ -608,6 +717,7 @@ impl WhatsAppViewer {
                 text,
             } => {
                 if self.chat.apply_edit(&chat_jid, &message_id, text) {
+                    self.invalidate_message_row(&chat_jid, &message_id);
                     self.command_status = Some("Edited".to_string());
                 }
             }
@@ -616,6 +726,7 @@ impl WhatsAppViewer {
                 message_id,
             } => {
                 if self.chat.apply_delete(&chat_jid, &message_id) {
+                    self.invalidate_message_row(&chat_jid, &message_id);
                     self.chat.selected_message = None;
                     self.command_status = Some("Deleted".to_string());
                 }
@@ -624,6 +735,15 @@ impl WhatsAppViewer {
                 self.command_status = Some(format!("{action} failed: {message}"));
             }
         }
+    }
+}
+
+fn sync_list_count(state: &ListState, new_count: usize) {
+    let old_count = state.item_count();
+    if new_count > old_count {
+        state.splice(old_count..old_count, new_count - old_count);
+    } else if new_count < old_count {
+        state.splice(new_count..old_count, 0);
     }
 }
 

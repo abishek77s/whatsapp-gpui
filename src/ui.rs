@@ -1,6 +1,6 @@
 use gpui::{
-    canvas, div, fill, point, prelude::*, px, rgb, size, Bounds, Context, ElementId, KeyDownEvent,
-    MouseButton, Rgba, SharedString, Window,
+    canvas, div, fill, list, point, prelude::*, px, rgb, size, uniform_list, AnyElement, Bounds,
+    Context, ElementId, KeyDownEvent, MouseButton, Rgba, SharedString, Window,
 };
 
 use crate::{
@@ -16,6 +16,8 @@ enum QrRender {
 
 impl Render for WhatsAppViewer {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_scroll_lists();
+
         let palette = Palette::default();
         let (status_label, status_color) = status_details(&self.state, palette);
         let chat_count: SharedString = format!("{} chats", self.chat.chats.len()).into();
@@ -23,7 +25,7 @@ impl Render for WhatsAppViewer {
             .chat
             .selected_chat
             .as_ref()
-            .map(|_| format!("{} messages", self.chat.messages_for_selected_chat().len()))
+            .map(|_| format!("{} messages", self.chat.selected_message_count()))
             .unwrap_or_else(|| "No chat selected".to_string())
             .into();
 
@@ -88,12 +90,7 @@ impl Render for WhatsAppViewer {
                             .border_color(palette.border)
                             .child(pairing_strip(self, palette))
                             .child(panel_header("CHATS", chat_count, palette))
-                            .child(chat_list(
-                                &self.chat.chats,
-                                self.chat.selected_chat.as_deref(),
-                                palette,
-                                cx,
-                            )),
+                            .child(chat_list(self, palette, cx)),
                     )
                     .child(
                         div()
@@ -315,12 +312,12 @@ fn qr_matrix(matrix: QrMatrix) -> impl IntoElement {
 }
 
 fn chat_list(
-    chats: &[ChatSummary],
-    selected_chat: Option<&str>,
+    app: &WhatsAppViewer,
     palette: Palette,
     cx: &mut Context<WhatsAppViewer>,
-) -> impl IntoElement {
-    if chats.is_empty() {
+) -> AnyElement {
+    let chat_count = app.chat.chats.len();
+    if chat_count == 0 {
         div()
             .id("chat-list-empty")
             .flex()
@@ -330,23 +327,29 @@ fn chat_list(
             .text_color(palette.text_muted)
             .text_sm()
             .child("No chats yet")
+            .into_any_element()
     } else {
-        div()
-            .id("chat-list")
-            .flex()
-            .flex_col()
-            .flex_grow()
-            .min_h(px(0.0))
-            .overflow_y_scroll()
-            .children(chats.iter().enumerate().map(|(index, chat)| {
-                chat_row(
-                    index,
-                    chat,
-                    selected_chat == Some(chat.jid.as_str()),
-                    palette,
-                    cx,
-                )
-            }))
+        uniform_list(
+            "chat-list",
+            chat_count,
+            cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
+                range
+                    .filter_map(|index| {
+                        let chat = this.chat.chats.get(index)?;
+                        Some(chat_row(
+                            index,
+                            chat,
+                            this.chat.selected_chat.as_deref() == Some(chat.jid.as_str()),
+                            palette,
+                            cx,
+                        ))
+                    })
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .flex_grow()
+        .min_h(px(0.0))
+        .into_any_element()
     }
 }
 
@@ -379,6 +382,7 @@ fn chat_row(
         .flex()
         .flex_col()
         .gap(px(4.0))
+        .h(px(58.0))
         .px(px(10.0))
         .py(px(9.0))
         .border_b_1()
@@ -449,15 +453,12 @@ fn conversation_header(
     detail: SharedString,
     palette: Palette,
 ) -> impl IntoElement {
-    let title: SharedString = app
-        .chat
-        .selected_chat_summary()
+    let selected_chat = app.chat.selected_chat_summary();
+    let title: SharedString = selected_chat
         .map(|chat| chat.title.clone())
         .unwrap_or_else(|| "Select a chat".to_string())
         .into();
-    let subtitle: SharedString = app
-        .chat
-        .selected_chat_summary()
+    let subtitle: SharedString = selected_chat
         .map(|chat| {
             if chat.is_group {
                 chat.participant_count
@@ -508,10 +509,12 @@ fn message_actions(
     palette: Palette,
     cx: &mut Context<WhatsAppViewer>,
 ) -> impl IntoElement {
-    let selected = app.chat.selected_message().cloned();
-    let can_edit = selected
-        .as_ref()
-        .is_some_and(|message| message.from_me && message.status != MessageStatus::Deleted);
+    let selected = app.chat.selected_message();
+    let can_edit =
+        selected.is_some_and(|message| message.from_me && message.status != MessageStatus::Deleted);
+    let selected_label = selected
+        .map(|message| format!("Selected {}", message.id))
+        .unwrap_or_else(|| "No message selected".to_string());
 
     div()
         .flex()
@@ -528,11 +531,7 @@ fn message_actions(
                 .text_color(palette.text_muted)
                 .flex_grow()
                 .truncate()
-                .child(
-                    selected
-                        .map(|message| format!("Selected {}", message.id))
-                        .unwrap_or_else(|| "No message selected".to_string()),
-                ),
+                .child(selected_label),
         )
         .child(
             div()
@@ -632,9 +631,7 @@ fn message_list(
     app: &WhatsAppViewer,
     palette: Palette,
     cx: &mut Context<WhatsAppViewer>,
-) -> impl IntoElement {
-    let messages = app.chat.messages_for_selected_chat();
-
+) -> AnyElement {
     if app.chat.selected_chat.is_none() {
         div()
             .id("message-list-empty")
@@ -645,7 +642,8 @@ fn message_list(
             .text_color(palette.text_muted)
             .text_sm()
             .child("Select a chat")
-    } else if messages.is_empty() {
+            .into_any_element()
+    } else if app.chat.selected_message_count() == 0 {
         div()
             .id("message-list-empty-chat")
             .flex()
@@ -655,25 +653,34 @@ fn message_list(
             .text_color(palette.text_muted)
             .text_sm()
             .child("No text messages")
+            .into_any_element()
     } else {
         div()
             .id("message-list")
-            .flex()
-            .flex_col()
-            .gap(px(8.0))
             .flex_grow()
             .min_h(px(0.0))
-            .overflow_y_scroll()
-            .p(px(12.0))
-            .children(messages.iter().enumerate().map(|(index, message)| {
-                message_row(
-                    index,
-                    message,
-                    app.chat.selected_message.as_deref() == Some(message.id.as_str()),
-                    palette,
-                    cx,
+            .child(
+                list(
+                    app.message_list_state.clone(),
+                    cx.processor(move |this, index: usize, _window, cx| {
+                        let Some(message) = this.chat.selected_message_at(index) else {
+                            return div().into_any_element();
+                        };
+
+                        message_row(
+                            index,
+                            message,
+                            this.chat.selected_message.as_deref() == Some(message.id.as_str()),
+                            palette,
+                            cx,
+                        )
+                        .into_any_element()
+                    }),
                 )
-            }))
+                .size_full()
+                .p(px(12.0)),
+            )
+            .into_any_element()
     }
 }
 
@@ -687,82 +694,87 @@ fn message_row(
     let message_id = message.id.clone();
     let sender: SharedString = message.sender_display_name.clone().into();
     let text: SharedString = message.text.clone().into();
-    let status: SharedString = message_status_text(&message.status).into();
+    let status = message_status_text(&message.status);
 
-    div().id(("message", index)).flex().w_full().child(
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(5.0))
-            .w_full()
-            .p(px(10.0))
-            .rounded(px(4.0))
-            .border_1()
-            .border_color(if selected {
-                palette.accent
-            } else {
-                palette.border
-            })
-            .bg(if message.from_me {
-                palette.bubble_out
-            } else {
-                palette.bubble_in
-            })
-            .cursor_pointer()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, _, window, cx| {
-                    this.chat.select_message(message_id.clone());
-                    this.focus_handle.focus(window);
-                    cx.notify();
-                }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .text_xs()
-                    .child(
-                        div()
-                            .text_color(if message.from_me {
-                                palette.warning
-                            } else {
-                                palette.accent
-                            })
-                            .truncate()
-                            .child(sender),
-                    )
-                    .child(
-                        div()
-                            .ml_auto()
-                            .text_color(palette.text_muted)
-                            .truncate()
-                            .child(status),
-                    ),
-            )
-            .child(
-                div()
-                    .text_color(if message.status == MessageStatus::Deleted {
-                        palette.text_muted
-                    } else {
-                        palette.text
-                    })
-                    .text_sm()
-                    .line_height(px(20.0))
-                    .child(text),
-            ),
-    )
+    div()
+        .id(("message", index))
+        .flex()
+        .w_full()
+        .pb(px(8.0))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(5.0))
+                .w_full()
+                .p(px(10.0))
+                .rounded(px(4.0))
+                .border_1()
+                .border_color(if selected {
+                    palette.accent
+                } else {
+                    palette.border
+                })
+                .bg(if message.from_me {
+                    palette.bubble_out
+                } else {
+                    palette.bubble_in
+                })
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        this.chat.select_message(message_id.clone());
+                        this.focus_handle.focus(window);
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .text_xs()
+                        .child(
+                            div()
+                                .text_color(if message.from_me {
+                                    palette.warning
+                                } else {
+                                    palette.accent
+                                })
+                                .truncate()
+                                .child(sender),
+                        )
+                        .child(
+                            div()
+                                .ml_auto()
+                                .text_color(palette.text_muted)
+                                .truncate()
+                                .child(status),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_color(if message.status == MessageStatus::Deleted {
+                            palette.text_muted
+                        } else {
+                            palette.text
+                        })
+                        .text_sm()
+                        .line_height(px(20.0))
+                        .child(text),
+                ),
+        )
 }
 
-fn message_status_text(status: &MessageStatus) -> String {
+fn message_status_text(status: &MessageStatus) -> SharedString {
     match status {
-        MessageStatus::Received => "received".to_string(),
-        MessageStatus::Sent => "sent".to_string(),
-        MessageStatus::Sending => "sending".to_string(),
-        MessageStatus::Failed(message) => format!("failed: {message}"),
-        MessageStatus::Edited => "edited".to_string(),
-        MessageStatus::Deleted => "deleted".to_string(),
+        MessageStatus::Received => SharedString::new_static("received"),
+        MessageStatus::Sent => SharedString::new_static("sent"),
+        MessageStatus::Sending => SharedString::new_static("sending"),
+        MessageStatus::Failed(message) => format!("failed: {message}").into(),
+        MessageStatus::Edited => SharedString::new_static("edited"),
+        MessageStatus::Deleted => SharedString::new_static("deleted"),
     }
 }
 
