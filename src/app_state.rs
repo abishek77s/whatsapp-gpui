@@ -1,14 +1,17 @@
 use std::{
     cmp::Ordering,
     collections::{HashMap, HashSet},
-    fs, io,
+    ffi::{CStr, CString},
     ops::Range,
+    os::raw::{c_char, c_int},
     path::Path,
+    ptr,
     sync::mpsc::{self, Receiver, TryRecvError},
     time::Duration,
 };
 
 use gpui::{px, App, Context, FocusHandle, Focusable, ListAlignment, ListState, Timer};
+use libsqlite3_sys as sqlite;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -21,7 +24,8 @@ use crate::{
     runtime::{self, AppEvent, RuntimeCommand, RuntimeCommandSender, RuntimeConfig},
 };
 
-const CHAT_CACHE_PATH: &str = "whatsapp_chat_cache.json";
+const CHAT_CACHE_DB_PATH: &str = "whatsapp.db";
+const CHAT_CACHE_KEY: &str = "chat_store";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConnectionState {
@@ -179,6 +183,54 @@ impl ChatStore {
 
         message.text = "This message was deleted".to_string();
         message.status = MessageStatus::Deleted;
+        self.refresh_chat_summary(chat_jid);
+        true
+    }
+
+    pub fn mark_message_sent(
+        &mut self,
+        chat_jid: &str,
+        local_id: &str,
+        message_id: String,
+        sender: Option<String>,
+    ) -> bool {
+        let Some(index) = self.message_index(chat_jid, local_id) else {
+            return false;
+        };
+
+        if let Some(existing_index) = self.message_index(chat_jid, &message_id) {
+            if existing_index != index {
+                self.messages.remove(index);
+                if self.selected_message.as_deref() == Some(local_id) {
+                    self.selected_message = Some(message_id);
+                }
+                self.rebuild_message_index();
+                self.rebuild_seen_messages();
+                self.refresh_chat_summary(chat_jid);
+                return true;
+            }
+        }
+
+        self.messages[index].id = message_id.clone();
+        if let Some(sender) = sender.filter(|sender| !sender.trim().is_empty()) {
+            self.messages[index].sender = sender;
+        }
+        self.messages[index].status = MessageStatus::Sent;
+        if self.selected_message.as_deref() == Some(local_id) {
+            self.selected_message = Some(message_id);
+        }
+        self.rebuild_message_index();
+        self.rebuild_seen_messages();
+        self.refresh_chat_summary(chat_jid);
+        true
+    }
+
+    pub fn mark_message_failed(&mut self, chat_jid: &str, local_id: &str, error: String) -> bool {
+        let Some(index) = self.message_index(chat_jid, local_id) else {
+            return false;
+        };
+
+        self.messages[index].status = MessageStatus::Failed(error);
         self.refresh_chat_summary(chat_jid);
         true
     }
@@ -556,7 +608,7 @@ impl WhatsAppViewer {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let (events_tx, events_rx) = mpsc::channel();
         let command_tx = runtime::spawn_runtime(RuntimeConfig::default(), events_tx);
-        let (chat, command_status) = match load_chat_cache(CHAT_CACHE_PATH) {
+        let (chat, command_status) = match load_chat_cache(CHAT_CACHE_DB_PATH) {
             Ok(Some(chat)) => (chat, Some("Loaded cached chats".to_string())),
             Ok(None) => (ChatStore::default(), None),
             Err(error) => (
@@ -797,6 +849,42 @@ impl WhatsAppViewer {
                 }
                 applied
             }
+            AppEvent::MessageSent {
+                chat_jid,
+                local_id,
+                message_id,
+                sender,
+            } => {
+                let selected = self.chat.selected_chat.as_deref() == Some(chat_jid.as_str());
+                let previous_count = self.chat.selected_message_count();
+                let applied =
+                    self.chat
+                        .mark_message_sent(&chat_jid, &local_id, message_id.clone(), sender);
+                if applied {
+                    if selected && self.chat.selected_message_count() != previous_count {
+                        self.message_list_state
+                            .reset(self.chat.selected_message_count());
+                    } else {
+                        self.invalidate_message_row(&chat_jid, &message_id);
+                    }
+                    self.command_status = Some("Sent".to_string());
+                }
+                applied
+            }
+            AppEvent::MessageSendFailed {
+                chat_jid,
+                local_id,
+                message,
+            } => {
+                let applied = self
+                    .chat
+                    .mark_message_failed(&chat_jid, &local_id, message.clone());
+                if applied {
+                    self.invalidate_message_row(&chat_jid, &local_id);
+                    self.command_status = Some(format!("Send failed: {message}"));
+                }
+                applied
+            }
             AppEvent::MessageDeleted {
                 chat_jid,
                 message_id,
@@ -821,18 +909,17 @@ impl WhatsAppViewer {
     }
 
     fn save_chat_cache(&mut self) {
-        if let Err(error) = save_chat_cache(CHAT_CACHE_PATH, &self.chat) {
+        if let Err(error) = save_chat_cache(CHAT_CACHE_DB_PATH, &self.chat) {
             self.command_status = Some(format!("Chat cache save failed: {error}"));
         }
     }
 }
 
 fn load_chat_cache(path: impl AsRef<Path>) -> Result<Option<ChatStore>, String> {
-    let path = path.as_ref();
-    let data = match fs::read(path) {
-        Ok(data) => data,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error.to_string()),
+    let db = SqliteConnection::open(path.as_ref())?;
+    db.ensure_cache_table()?;
+    let Some(data) = db.load_cache(CHAT_CACHE_KEY)? else {
+        return Ok(None);
     };
 
     let persistent =
@@ -841,13 +928,221 @@ fn load_chat_cache(path: impl AsRef<Path>) -> Result<Option<ChatStore>, String> 
 }
 
 fn save_chat_cache(path: impl AsRef<Path>, chat: &ChatStore) -> Result<(), String> {
-    let path = path.as_ref();
+    let db = SqliteConnection::open(path.as_ref())?;
+    db.ensure_cache_table()?;
     let data =
         serde_json::to_vec_pretty(&chat.to_persistent()).map_err(|error| error.to_string())?;
-    let temp_path = path.with_extension("json.tmp");
-    fs::write(&temp_path, data).map_err(|error| error.to_string())?;
-    fs::rename(&temp_path, path).map_err(|error| error.to_string())?;
-    Ok(())
+    db.save_cache(CHAT_CACHE_KEY, &data)
+}
+
+struct SqliteConnection {
+    raw: *mut sqlite::sqlite3,
+}
+
+impl SqliteConnection {
+    fn open(path: &Path) -> Result<Self, String> {
+        let path = CString::new(path.to_string_lossy().as_bytes())
+            .map_err(|_| "SQLite path contains a NUL byte".to_string())?;
+        let mut raw = ptr::null_mut();
+        let flags = sqlite::SQLITE_OPEN_READWRITE
+            | sqlite::SQLITE_OPEN_CREATE
+            | sqlite::SQLITE_OPEN_FULLMUTEX;
+        let result =
+            unsafe { sqlite::sqlite3_open_v2(path.as_ptr(), &mut raw, flags, ptr::null()) };
+        if result != sqlite::SQLITE_OK {
+            let message = sqlite_error(raw);
+            if !raw.is_null() {
+                unsafe {
+                    sqlite::sqlite3_close(raw);
+                }
+            }
+            return Err(message);
+        }
+        Ok(Self { raw })
+    }
+
+    fn ensure_cache_table(&self) -> Result<(), String> {
+        self.execute(
+            "CREATE TABLE IF NOT EXISTS app_cache (
+                key TEXT PRIMARY KEY NOT NULL,
+                value BLOB NOT NULL,
+                updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+            )",
+        )
+    }
+
+    fn load_cache(&self, key: &str) -> Result<Option<Vec<u8>>, String> {
+        let statement = self.prepare("SELECT value FROM app_cache WHERE key = ?1")?;
+        statement.bind_text(1, key)?;
+
+        match statement.step()? {
+            sqlite::SQLITE_ROW => statement.column_blob(0).map(Some),
+            sqlite::SQLITE_DONE => Ok(None),
+            code => Err(format!("SQLite query failed with code {code}")),
+        }
+    }
+
+    fn save_cache(&self, key: &str, data: &[u8]) -> Result<(), String> {
+        let statement = self.prepare(
+            "INSERT INTO app_cache (key, value, updated_at)
+             VALUES (?1, ?2, unixepoch())
+             ON CONFLICT(key) DO UPDATE SET
+                value = excluded.value,
+                updated_at = excluded.updated_at",
+        )?;
+        statement.bind_text(1, key)?;
+        statement.bind_blob(2, data)?;
+
+        match statement.step()? {
+            sqlite::SQLITE_DONE => Ok(()),
+            code => Err(format!("SQLite write failed with code {code}")),
+        }
+    }
+
+    fn execute(&self, sql: &str) -> Result<(), String> {
+        let sql =
+            CString::new(sql).map_err(|_| "SQLite statement contains a NUL byte".to_string())?;
+        let mut error = ptr::null_mut();
+        let result = unsafe {
+            sqlite::sqlite3_exec(self.raw, sql.as_ptr(), None, ptr::null_mut(), &mut error)
+        };
+        if result == sqlite::SQLITE_OK {
+            return Ok(());
+        }
+
+        let message = if error.is_null() {
+            sqlite_error(self.raw)
+        } else {
+            let message = unsafe { CStr::from_ptr(error) }
+                .to_string_lossy()
+                .into_owned();
+            unsafe {
+                sqlite::sqlite3_free(error.cast());
+            }
+            message
+        };
+        Err(message)
+    }
+
+    fn prepare(&self, sql: &str) -> Result<SqliteStatement<'_>, String> {
+        let sql =
+            CString::new(sql).map_err(|_| "SQLite statement contains a NUL byte".to_string())?;
+        let mut raw = ptr::null_mut();
+        let result = unsafe {
+            sqlite::sqlite3_prepare_v2(self.raw, sql.as_ptr(), -1, &mut raw, ptr::null_mut())
+        };
+        if result != sqlite::SQLITE_OK {
+            return Err(sqlite_error(self.raw));
+        }
+        Ok(SqliteStatement {
+            raw,
+            connection: self,
+        })
+    }
+}
+
+impl Drop for SqliteConnection {
+    fn drop(&mut self) {
+        unsafe {
+            sqlite::sqlite3_close(self.raw);
+        }
+    }
+}
+
+struct SqliteStatement<'db> {
+    raw: *mut sqlite::sqlite3_stmt,
+    connection: &'db SqliteConnection,
+}
+
+impl SqliteStatement<'_> {
+    fn bind_text(&self, index: c_int, value: &str) -> Result<(), String> {
+        let value =
+            CString::new(value).map_err(|_| "SQLite text value contains a NUL byte".to_string())?;
+        let result = unsafe {
+            sqlite::sqlite3_bind_text(
+                self.raw,
+                index,
+                value.as_ptr(),
+                -1,
+                sqlite::SQLITE_TRANSIENT(),
+            )
+        };
+        self.check(result)
+    }
+
+    fn bind_blob(&self, index: c_int, value: &[u8]) -> Result<(), String> {
+        let length: c_int = value
+            .len()
+            .try_into()
+            .map_err(|_| "SQLite blob value is too large".to_string())?;
+        let result = unsafe {
+            sqlite::sqlite3_bind_blob(
+                self.raw,
+                index,
+                value.as_ptr().cast(),
+                length,
+                sqlite::SQLITE_TRANSIENT(),
+            )
+        };
+        self.check(result)
+    }
+
+    fn step(&self) -> Result<c_int, String> {
+        let result = unsafe { sqlite::sqlite3_step(self.raw) };
+        match result {
+            sqlite::SQLITE_ROW | sqlite::SQLITE_DONE => Ok(result),
+            code => Err(format!(
+                "{} (code {code})",
+                sqlite_error(self.connection.raw)
+            )),
+        }
+    }
+
+    fn column_blob(&self, index: c_int) -> Result<Vec<u8>, String> {
+        let length = unsafe { sqlite::sqlite3_column_bytes(self.raw, index) };
+        if length < 0 {
+            return Err("SQLite returned a negative blob length".to_string());
+        }
+        let data = unsafe { sqlite::sqlite3_column_blob(self.raw, index) };
+        if data.is_null() {
+            return Ok(Vec::new());
+        }
+        let length: usize = length
+            .try_into()
+            .map_err(|_| "SQLite blob length is too large".to_string())?;
+        let bytes = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), length) };
+        Ok(bytes.to_vec())
+    }
+
+    fn check(&self, result: c_int) -> Result<(), String> {
+        if result == sqlite::SQLITE_OK {
+            Ok(())
+        } else {
+            Err(sqlite_error(self.connection.raw))
+        }
+    }
+}
+
+impl Drop for SqliteStatement<'_> {
+    fn drop(&mut self) {
+        unsafe {
+            sqlite::sqlite3_finalize(self.raw);
+        }
+    }
+}
+
+fn sqlite_error(raw: *mut sqlite::sqlite3) -> String {
+    if raw.is_null() {
+        return "SQLite error".to_string();
+    }
+    let message = unsafe { sqlite::sqlite3_errmsg(raw) };
+    if message.is_null() {
+        "SQLite error".to_string()
+    } else {
+        unsafe { CStr::from_ptr(message.cast::<c_char>()) }
+            .to_string_lossy()
+            .into_owned()
+    }
 }
 
 fn sync_list_count(state: &ListState, new_count: usize) {
@@ -1042,11 +1337,91 @@ mod tests {
     }
 
     #[test]
-    fn chat_cache_round_trips_messages_and_rebuilds_indexes() {
+    fn pending_sent_message_is_reconciled_to_server_id() {
+        let mut store = ChatStore::default();
+        let mut pending = message("123@s.whatsapp.net", "local-1", "me", true, "hello");
+        pending.status = MessageStatus::Sending;
+        store.merge_text_message(pending);
+        store.select_chat("123@s.whatsapp.net".to_string());
+        store.select_message("local-1".to_string());
+
+        assert!(store.mark_message_sent(
+            "123@s.whatsapp.net",
+            "local-1",
+            "server-1".to_string(),
+            Some("15551234567@s.whatsapp.net".to_string())
+        ));
+
+        assert_eq!(store.messages.len(), 1);
+        assert_eq!(store.messages[0].id, "server-1");
+        assert_eq!(store.messages[0].sender, "15551234567@s.whatsapp.net");
+        assert_eq!(store.messages[0].status, MessageStatus::Sent);
+        assert_eq!(store.selected_message.as_deref(), Some("server-1"));
+        assert!(store
+            .message_index("123@s.whatsapp.net", "local-1")
+            .is_none());
+        assert!(store
+            .message_index("123@s.whatsapp.net", "server-1")
+            .is_some());
+    }
+
+    #[test]
+    fn pending_sent_message_collapses_if_server_echo_arrived_first() {
+        let mut store = ChatStore::default();
+        let mut pending = message("123@s.whatsapp.net", "local-1", "me", true, "hello");
+        pending.status = MessageStatus::Sending;
+        store.merge_text_message(pending);
+        store.merge_text_message(message(
+            "123@s.whatsapp.net",
+            "server-1",
+            "15551234567@s.whatsapp.net",
+            true,
+            "hello",
+        ));
+        store.select_chat("123@s.whatsapp.net".to_string());
+        store.select_message("local-1".to_string());
+
+        assert!(store.mark_message_sent(
+            "123@s.whatsapp.net",
+            "local-1",
+            "server-1".to_string(),
+            Some("15551234567@s.whatsapp.net".to_string())
+        ));
+
+        assert_eq!(store.messages.len(), 1);
+        assert_eq!(store.messages[0].id, "server-1");
+        assert_eq!(store.selected_message.as_deref(), Some("server-1"));
+    }
+
+    #[test]
+    fn pending_send_failure_marks_message_failed() {
+        let mut store = ChatStore::default();
+        let mut pending = message("123@s.whatsapp.net", "local-1", "me", true, "hello");
+        pending.status = MessageStatus::Sending;
+        store.merge_text_message(pending);
+
+        assert!(store.mark_message_failed(
+            "123@s.whatsapp.net",
+            "local-1",
+            "network down".to_string()
+        ));
+
+        assert_eq!(
+            store.messages[0].status,
+            MessageStatus::Failed("network down".to_string())
+        );
+        assert!(store
+            .message_index("123@s.whatsapp.net", "local-1")
+            .is_some());
+    }
+
+    #[test]
+    fn sqlite_chat_cache_round_trips_messages_and_rebuilds_indexes() {
         let path = std::env::temp_dir().join(format!(
-            "whatsapp-text-viewer-cache-{}.json",
+            "whatsapp-text-viewer-cache-{}.db",
             std::process::id()
         ));
+        let _ = std::fs::remove_file(&path);
         let mut store = ChatStore::default();
         let cached_message = message(
             "123@s.whatsapp.net",

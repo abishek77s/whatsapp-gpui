@@ -64,6 +64,20 @@ fn main() -> Result<()> {
             } => {
                 println!("Edited {message_id} in {chat_jid}");
             }
+            AppEvent::MessageSent {
+                chat_jid,
+                message_id,
+                ..
+            } => {
+                println!("Sent {message_id} in {chat_jid}");
+            }
+            AppEvent::MessageSendFailed {
+                chat_jid,
+                local_id,
+                message,
+            } => {
+                eprintln!("Send {local_id} in {chat_jid} failed: {message}");
+            }
             AppEvent::MessageDeleted {
                 chat_jid,
                 message_id,

@@ -1,2 +1,7 @@
 /target
 /whatsapp_chat_cache.json
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.sqlite-*

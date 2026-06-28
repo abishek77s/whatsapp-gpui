@@ -7268,6 +7268,7 @@ dependencies = [
  "anyhow",
  "env_logger",
  "gpui",
+ "libsqlite3-sys",
  "log",
  "qrcode",
  "serde",
