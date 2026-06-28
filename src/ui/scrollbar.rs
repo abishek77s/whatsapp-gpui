@@ -9,7 +9,7 @@ use super::palette::Palette;
 
 const SCROLLBAR_INSET: f32 = 6.0;
 const SCROLLBAR_MIN_THUMB_HEIGHT: f32 = 36.0;
-const SCROLLBAR_WIDTH: f32 = 5.0;
+const SCROLLBAR_WIDTH: f32 = 8.0;
 
 #[derive(Clone)]
 enum ScrollbarControl {

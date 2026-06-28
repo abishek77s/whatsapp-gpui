@@ -1,4 +1,4 @@
-use gpui::{div, prelude::*, px, Context, MouseButton, SharedString};
+use gpui::{div, prelude::*, px, AnyElement, ClipboardItem, Context, MouseButton, SharedString};
 
 use crate::{app_state::WhatsAppViewer, model::MessageStatus};
 
@@ -64,13 +64,14 @@ pub(super) fn message_actions(
     app: &WhatsAppViewer,
     palette: Palette,
     cx: &mut Context<WhatsAppViewer>,
-) -> impl IntoElement {
-    let selected = app.chat.selected_message();
-    let can_edit =
-        selected.is_some_and(|message| message.from_me && message.status != MessageStatus::Deleted);
-    let selected_label = selected
-        .map(|message| format!("Selected {}", message.id))
-        .unwrap_or_else(|| "No message selected".to_string());
+) -> AnyElement {
+    let Some(selected) = app.chat.selected_message() else {
+        return div().id("message-actions-empty").into_any_element();
+    };
+
+    let can_edit = selected.from_me && selected.status != MessageStatus::Deleted;
+    let selected_label: SharedString = format!("Selected {}", preview(&selected.text)).into();
+    let selected_text = selected.text.clone();
 
     div()
         .flex()
@@ -114,6 +115,32 @@ pub(super) fn message_actions(
                     }),
                 )
                 .child("Reply"),
+        )
+        .child(
+            div()
+                .id("copy-btn")
+                .h(px(24.0))
+                .px(px(9.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.0))
+                .border_1()
+                .border_color(palette.border)
+                .bg(palette.surface)
+                .text_color(palette.text)
+                .text_xs()
+                .cursor_pointer()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(selected_text.clone()));
+                        this.command_status = Some("Copied message".to_string());
+                        this.focus_handle.focus(window);
+                        cx.notify();
+                    }),
+                )
+                .child("Copy"),
         )
         .child(
             div()
@@ -181,4 +208,16 @@ pub(super) fn message_actions(
                 )
                 .child("Delete"),
         )
+        .into_any_element()
+}
+
+fn preview(text: &str) -> String {
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = collapsed.chars();
+    let preview: String = chars.by_ref().take(80).collect();
+    if chars.next().is_some() {
+        format!("\"{preview}...\"")
+    } else {
+        format!("\"{preview}\"")
+    }
 }

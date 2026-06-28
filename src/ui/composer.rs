@@ -14,10 +14,15 @@ pub(super) fn composer(
 ) -> impl IntoElement {
     let mode_label: Option<SharedString> = match &app.chat.compose_mode {
         ComposeMode::New => None,
-        ComposeMode::Reply(quoted) => {
-            Some(format!("Replying to {}", quoted.sender_display_name).into())
+        ComposeMode::Reply(quoted) => Some(format!("Replying to {}", preview(&quoted.text)).into()),
+        ComposeMode::Edit { message_id } => {
+            let label = app
+                .chat
+                .message_in_selected_chat(message_id)
+                .map(|message| format!("Editing {}", preview(&message.text)))
+                .unwrap_or_else(|| format!("Editing {message_id}"));
+            Some(label.into())
         }
-        ComposeMode::Edit { message_id } => Some(format!("Editing {message_id}").into()),
     };
     let send_label = if matches!(app.chat.compose_mode, ComposeMode::Edit { .. }) {
         "Save"
@@ -112,6 +117,17 @@ pub(super) fn composer(
                         .child(send_label),
                 ),
         )
+}
+
+fn preview(text: &str) -> String {
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = collapsed.chars();
+    let preview: String = chars.by_ref().take(80).collect();
+    if chars.next().is_some() {
+        format!("\"{preview}...\"")
+    } else {
+        format!("\"{preview}\"")
+    }
 }
 
 pub(super) fn composer_field(

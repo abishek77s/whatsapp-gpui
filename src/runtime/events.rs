@@ -2,7 +2,10 @@ use std::sync::{mpsc::Sender, Arc};
 
 use wa_rs::{
     proto_helpers::MessageExt,
-    types::{events::Event, message::EditAttribute},
+    types::{
+        events::Event,
+        message::{EditAttribute, MessageSource},
+    },
     Client,
 };
 
@@ -61,7 +64,7 @@ pub(super) async fn dispatch_event(event: Event, client: Arc<Client>, sender: &S
             }
         }
         Event::Message(message, info) => {
-            let chat_jid = info.source.chat.to_string();
+            let chat_jid = preferred_chat_jid(&client, &info.source).await;
             let message_id = info.id.to_string();
 
             if matches!(
@@ -94,7 +97,7 @@ pub(super) async fn dispatch_event(event: Event, client: Arc<Client>, sender: &S
                 return;
             }
 
-            let sender_jid = info.source.sender.to_string();
+            let sender_jid = preferred_sender_jid(&client, &info.source).await;
             let from_me = info.source.is_from_me;
             let sender_display_name =
                 sender_display_name(&sender_jid, Some(&info.push_name), from_me);
@@ -140,6 +143,56 @@ pub(super) async fn dispatch_event(event: Event, client: Arc<Client>, sender: &S
             }
         }
         _ => {}
+    }
+}
+
+async fn preferred_chat_jid(client: &Client, source: &MessageSource) -> String {
+    if source.is_group {
+        return source.chat.to_string();
+    }
+
+    let chat_jid = source.chat.to_string();
+    let alternate_jid = source.sender_alt.as_ref().map(ToString::to_string);
+    preferred_phone_jid(client, &chat_jid, alternate_jid.as_deref()).await
+}
+
+async fn preferred_sender_jid(client: &Client, source: &MessageSource) -> String {
+    let sender_jid = source.sender.to_string();
+    let alternate_jid = source.sender_alt.as_ref().map(ToString::to_string);
+    preferred_phone_jid(client, &sender_jid, alternate_jid.as_deref()).await
+}
+
+async fn preferred_phone_jid(client: &Client, jid: &str, alternate_jid: Option<&str>) -> String {
+    if is_phone_jid(jid) {
+        return jid.to_string();
+    }
+
+    if let Some(alternate_jid) = alternate_jid.filter(|jid| is_phone_jid(jid)) {
+        return alternate_jid.to_string();
+    }
+
+    if is_lid_jid(jid) {
+        if let Some(phone) = client.get_phone_number_from_lid(jid).await {
+            return phone_jid(&phone);
+        }
+    }
+
+    jid.to_string()
+}
+
+fn is_phone_jid(jid: &str) -> bool {
+    jid.ends_with("@s.whatsapp.net")
+}
+
+fn is_lid_jid(jid: &str) -> bool {
+    jid.ends_with("@lid")
+}
+
+fn phone_jid(phone: &str) -> String {
+    if phone.contains('@') {
+        phone.to_string()
+    } else {
+        format!("{phone}@s.whatsapp.net")
     }
 }
 

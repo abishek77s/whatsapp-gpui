@@ -292,6 +292,15 @@ impl ChatStore {
     pub fn selected_message(&self) -> Option<&TextMessage> {
         let chat_jid = self.selected_chat.as_deref()?;
         let message_id = self.selected_message.as_deref()?;
+        self.message_in_chat(chat_jid, message_id)
+    }
+
+    pub fn message_in_selected_chat(&self, message_id: &str) -> Option<&TextMessage> {
+        let chat_jid = self.selected_chat.as_deref()?;
+        self.message_in_chat(chat_jid, message_id)
+    }
+
+    fn message_in_chat(&self, chat_jid: &str, message_id: &str) -> Option<&TextMessage> {
         let index = self.message_index(chat_jid, message_id)?;
         self.messages.get(index)
     }
@@ -926,6 +935,26 @@ mod tests {
                 .unwrap()
                 .text,
             "other"
+        );
+    }
+
+    #[test]
+    fn selected_chat_message_lookup_finds_edit_target_text() {
+        let mut store = ChatStore::default();
+        store.merge_text_message(message("123@s.whatsapp.net", "mine", "me", true, "message"));
+        store.select_chat("123@s.whatsapp.net".to_string());
+        store.select_message("mine".to_string());
+
+        assert!(store.start_edit());
+        let ComposeMode::Edit { message_id } = &store.compose_mode else {
+            panic!("expected edit mode");
+        };
+
+        assert_eq!(
+            store
+                .message_in_selected_chat(message_id)
+                .map(|message| message.text.as_str()),
+            Some("message")
         );
     }
 
