@@ -24,23 +24,40 @@ pub(super) struct Palette {
 
 impl Default for Palette {
     fn default() -> Self {
+        // Colors derived from WhatsApp's official brand palette:
+        //   #25D366  Mountain Meadow  — brand green (accent / success)
+        //   #E6FFDA  Snow Flurry      — light sent-bubble tint
+        //   #FCF5EB  Linen            — warm off-white
+        //   #111B21  Bunker           — deep navy-black (base background)
+        //   #FFFFFF  White
         Self {
-            app_bg: rgb(0x101214),
-            toolbar: rgb(0x171a1d),
-            panel: rgb(0x141719),
-            surface: rgb(0x1c2124),
-            surface_active: rgb(0x242a2e),
-            editor: rgb(0x0f1113),
-            bubble_in: rgb(0x20282b),
-            bubble_out: rgb(0x1f3a2f),
-            border: rgb(0x2b3236),
-            border_variant: rgb(0x374146),
-            text: rgb(0xd8dde0),
-            text_muted: rgb(0x8c969b),
-            accent: rgb(0x68c18f),
-            success: rgb(0x68c18f),
+            // Background hierarchy built on top of Bunker (#111B21)
+            app_bg: rgb(0x0b1014),         // darker than Bunker
+            toolbar: rgb(0x111b21),        // Bunker — exact brand color
+            panel: rgb(0x111b21),          // Bunker
+            surface: rgb(0x182229),        // slightly lighter than Bunker
+            surface_active: rgb(0x1f2c34), // hover / selected surface
+            editor: rgb(0x090d10),         // deepest background
+
+            // Chat bubbles
+            bubble_in: rgb(0x182229),  // incoming — Bunker-derived dark teal
+            bubble_out: rgb(0x005c4b), // outgoing — deep WhatsApp green (Snow Flurry dark analogue)
+
+            // Borders derived from Bunker
+            border: rgb(0x2a3942),
+            border_variant: rgb(0x3b4a54),
+
+            // Text
+            text: rgb(0xe9edef),       // near-white, WhatsApp chat text
+            text_muted: rgb(0x8696a0), // muted label text
+
+            // Brand green from Mountain Meadow (#25D366)
+            accent: rgb(0x25d366),
+            success: rgb(0x25d366),
+
+            // Status colors (unchanged semantics, adjusted to complement brand palette)
             warning: rgb(0xe2b86f),
-            danger: rgb(0xf18c8e),
+            danger: rgb(0xf15c6d),
         }
     }
 }

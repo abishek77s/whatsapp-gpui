@@ -1,0 +1,60 @@
+WhatsApp's Brand Colors
+Hex Code
+
+Color name
+
+RGB
+
+HSL
+
+CMYK
+
+#25D366
+
+Mountain Meadow
+
+37, 211, 102
+
+142, 70, 49
+
+82, 0, 52, 17
+
+#E6FFDA
+
+Snow Flurry
+
+230, 255, 218
+
+101, 100, 93
+
+10, 0, 15, 0
+
+#FCF5EB
+
+Linen
+
+252, 245, 235
+
+35, 74, 95
+
+0, 3, 7, 1
+
+#111B21
+
+Bunker
+
+17, 27, 33
+
+203, 32, 10
+
+48, 18, 0, 87
+
+#FFFFFF
+
+White
+
+255, 255, 255
+
+0, 0, 100
+
+0, 0, 0, 0
