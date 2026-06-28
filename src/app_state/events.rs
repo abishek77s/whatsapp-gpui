@@ -146,6 +146,15 @@ impl WhatsAppViewer {
                 }
                 merged
             }
+            AppEvent::MessageReaction(reaction) => {
+                let chat_jid = reaction.chat_jid.clone();
+                let message_id = reaction.message_id.clone();
+                let applied = self.chat.apply_reaction(reaction);
+                if applied {
+                    self.invalidate_message_row(&chat_jid, &message_id);
+                }
+                applied
+            }
             AppEvent::GroupMetadata { groups } => {
                 self.chat.apply_group_metadata(groups);
                 true

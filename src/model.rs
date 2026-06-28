@@ -35,6 +35,15 @@ pub enum MessageStatus {
     Deleted,
 }
 
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+pub enum MessageKind {
+    #[default]
+    Text,
+    Image,
+    Video,
+    Sticker,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct TextMessage {
     pub id: String,
@@ -44,6 +53,10 @@ pub struct TextMessage {
     pub from_me: bool,
     pub timestamp: i64,
     pub text: String,
+    #[serde(default)]
+    pub kind: MessageKind,
+    #[serde(default)]
+    pub reactions: Vec<String>,
     pub status: MessageStatus,
 }
 
@@ -54,6 +67,15 @@ pub struct IncomingChat {
     pub is_group: bool,
     pub unread_count: u32,
     pub messages: Vec<TextMessage>,
+    #[serde(default)]
+    pub reactions: Vec<MessageReaction>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct MessageReaction {
+    pub chat_jid: String,
+    pub message_id: String,
+    pub emoji: String,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]

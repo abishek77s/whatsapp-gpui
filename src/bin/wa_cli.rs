@@ -64,6 +64,12 @@ fn main() -> Result<()> {
                     message.sender_display_name, message.chat_jid, message.text
                 );
             }
+            AppEvent::MessageReaction(reaction) => {
+                println!(
+                    "{}/{} reacted {}",
+                    reaction.chat_jid, reaction.message_id, reaction.emoji
+                );
+            }
             AppEvent::GroupMetadata { groups } => {
                 println!("Loaded {} participating groups", groups.len());
             }

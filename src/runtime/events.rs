@@ -1,7 +1,6 @@
 use std::sync::{mpsc::Sender, Arc};
 
 use wa_rs::{
-    proto_helpers::MessageExt,
     types::{
         events::Event,
         message::{EditAttribute, MessageSource},
@@ -13,7 +12,7 @@ use crate::model::{sender_display_name, GroupChatMetadata, MessageStatus, TextMe
 
 use super::{
     contact_names::{contact_name_update_from_event, debug_jids, CONTACT_LOG_TARGET},
-    conversion::history_chat_from_lazy,
+    conversion::{display_content, history_chat_from_lazy, reaction_from_message},
     AppEvent,
 };
 
@@ -84,7 +83,12 @@ pub(super) async fn dispatch_event(event: Event, client: Arc<Client>, sender: &S
                 return;
             }
 
-            let Some(text) = message.text_content().filter(|text| !text.is_empty()) else {
+            if let Some(reaction) = reaction_from_message(&chat_jid, &message_id, &message) {
+                let _ = sender.send(AppEvent::MessageReaction(reaction));
+                return;
+            }
+
+            let Some((kind, text)) = display_content(&message) else {
                 return;
             };
 
@@ -92,7 +96,7 @@ pub(super) async fn dispatch_event(event: Event, client: Arc<Client>, sender: &S
                 let _ = sender.send(AppEvent::MessageEdited {
                     chat_jid,
                     message_id,
-                    text: text.to_string(),
+                    text,
                 });
                 return;
             }
@@ -109,7 +113,9 @@ pub(super) async fn dispatch_event(event: Event, client: Arc<Client>, sender: &S
                 sender_display_name,
                 from_me,
                 timestamp: info.timestamp.timestamp(),
-                text: text.to_string(),
+                text,
+                kind,
+                reactions: Vec::new(),
                 status: if from_me {
                     MessageStatus::Sent
                 } else {

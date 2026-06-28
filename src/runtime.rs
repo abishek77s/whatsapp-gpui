@@ -20,7 +20,7 @@ use wa_rs::{
 };
 
 use crate::model::{
-    ContactNameUpdate, GroupChatMetadata, IncomingChat, QuotedMessage, TextMessage,
+    ContactNameUpdate, GroupChatMetadata, IncomingChat, MessageReaction, QuotedMessage, TextMessage,
 };
 
 use self::{
@@ -68,6 +68,7 @@ pub enum AppEvent {
     },
     HistoryChat(IncomingChat),
     TextMessage(TextMessage),
+    MessageReaction(MessageReaction),
     GroupMetadata {
         groups: Vec<GroupChatMetadata>,
     },

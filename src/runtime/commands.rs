@@ -7,7 +7,7 @@ use anyhow::{Context as _, Result};
 use tokio::sync::mpsc::UnboundedReceiver;
 use wa_rs::{traits::Backend, Client, RevokeType};
 
-use crate::model::{MessageStatus, QuotedMessage, TextMessage};
+use crate::model::{MessageKind, MessageStatus, QuotedMessage, TextMessage};
 
 use super::{
     contact_sync::sync_contact_names,
@@ -116,6 +116,8 @@ async fn send_outbound_text(
         from_me: true,
         timestamp: now_unix_secs(),
         text: text.clone(),
+        kind: MessageKind::Text,
+        reactions: Vec::new(),
         status: MessageStatus::Sending,
     }));
 

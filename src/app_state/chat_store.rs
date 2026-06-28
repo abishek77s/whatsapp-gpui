@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::{
     chat_title_from_jid, is_group_jid, ChatSummary, ComposeMode, ContactNameUpdate,
-    GroupChatMetadata, IncomingChat, MessageStatus, TextMessage,
+    GroupChatMetadata, IncomingChat, MessageReaction, MessageStatus, TextMessage,
 };
 
 use super::InputTarget;
@@ -95,6 +95,7 @@ impl ChatStore {
             is_group,
             unread_count,
             messages,
+            reactions,
         } = chat;
         let title = self.preferred_chat_title(&chat_jid, title.as_deref(), is_group);
         self.ensure_chat(&chat_jid, Some(title), is_group);
@@ -112,6 +113,13 @@ impl ChatStore {
         if imported > 0 {
             self.sort_messages();
             self.rebuild_message_index();
+        }
+
+        for reaction in reactions {
+            self.apply_reaction(reaction);
+        }
+
+        if imported > 0 {
             self.refresh_chat_summary(&chat_jid);
             self.select_first_chat_if_needed();
         }
@@ -214,6 +222,30 @@ impl ChatStore {
         message.text = "This message was deleted".to_string();
         message.status = MessageStatus::Deleted;
         self.refresh_chat_summary(chat_jid);
+        true
+    }
+
+    pub fn apply_reaction(&mut self, reaction: MessageReaction) -> bool {
+        let Some(index) = self.message_index(&reaction.chat_jid, &reaction.message_id) else {
+            return false;
+        };
+
+        let emoji = reaction.emoji.trim();
+        if emoji.is_empty() {
+            let changed = !self.messages[index].reactions.is_empty();
+            self.messages[index].reactions.clear();
+            return changed;
+        }
+
+        if self.messages[index]
+            .reactions
+            .iter()
+            .any(|existing| existing == emoji)
+        {
+            return false;
+        }
+
+        self.messages[index].reactions.push(emoji.to_string());
         true
     }
 
@@ -671,6 +703,7 @@ fn non_empty_trimmed(value: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::MessageKind;
 
     fn message(chat_jid: &str, id: &str, sender: &str, from_me: bool, text: &str) -> TextMessage {
         TextMessage {
@@ -685,6 +718,8 @@ mod tests {
             from_me,
             timestamp: 10,
             text: text.to_string(),
+            kind: MessageKind::Text,
+            reactions: Vec::new(),
             status: if from_me {
                 MessageStatus::Sent
             } else {
@@ -709,6 +744,7 @@ mod tests {
                 false,
                 "hi",
             )],
+            reactions: Vec::new(),
         });
 
         assert_eq!(imported, 1);
@@ -728,6 +764,7 @@ mod tests {
             is_group: false,
             unread_count: 0,
             messages: vec![],
+            reactions: Vec::new(),
         });
 
         assert!(store.merge_text_message(message(
@@ -769,6 +806,32 @@ mod tests {
     }
 
     #[test]
+    fn reactions_attach_to_target_message() {
+        let mut store = ChatStore::default();
+        assert!(store.merge_text_message(message(
+            "123@s.whatsapp.net",
+            "target",
+            "123@s.whatsapp.net",
+            false,
+            "one",
+        )));
+
+        assert!(store.apply_reaction(MessageReaction {
+            chat_jid: "123@s.whatsapp.net".to_string(),
+            message_id: "target".to_string(),
+            emoji: "👍".to_string(),
+        }));
+        assert_eq!(store.messages[0].reactions, vec!["👍"]);
+
+        assert!(store.apply_reaction(MessageReaction {
+            chat_jid: "123@s.whatsapp.net".to_string(),
+            message_id: "target".to_string(),
+            emoji: String::new(),
+        }));
+        assert!(store.messages[0].reactions.is_empty());
+    }
+
+    #[test]
     fn contact_name_update_renames_direct_chat_and_sender_labels() {
         let mut store = ChatStore::default();
         store.import_history_chat(IncomingChat {
@@ -783,6 +846,7 @@ mod tests {
                 false,
                 "hi",
             )],
+            reactions: Vec::new(),
         });
         store.import_history_chat(IncomingChat {
             jid: "1203630@g.us".to_string(),
@@ -796,6 +860,7 @@ mod tests {
                 false,
                 "group hi",
             )],
+            reactions: Vec::new(),
         });
 
         assert!(store.apply_contact_name(ContactNameUpdate {
@@ -847,6 +912,7 @@ mod tests {
                 false,
                 "history hi",
             )],
+            reactions: Vec::new(),
         });
         assert!(store.merge_text_message(message(
             "1203630@g.us",
@@ -1065,6 +1131,7 @@ mod tests {
                 message("123@s.whatsapp.net", "a", "123@s.whatsapp.net", false, "hi"),
                 message("123@s.whatsapp.net", "b", "me", true, "hello"),
             ],
+            reactions: Vec::new(),
         });
 
         let footprint = store.memory_footprint();
@@ -1100,6 +1167,7 @@ mod tests {
                 is_group: false,
                 unread_count: 0,
                 messages,
+                reactions: Vec::new(),
             });
         }
 

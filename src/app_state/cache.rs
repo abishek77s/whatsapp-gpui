@@ -37,7 +37,9 @@ pub(super) fn save_chat_cache(path: impl AsRef<Path>, chat: &ChatStore) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{chat_title_from_jid, IncomingChat, MessageStatus, TextMessage};
+    use crate::model::{
+        chat_title_from_jid, IncomingChat, MessageKind, MessageStatus, TextMessage,
+    };
 
     fn message(chat_jid: &str, id: &str, sender: &str, from_me: bool, text: &str) -> TextMessage {
         TextMessage {
@@ -52,6 +54,8 @@ mod tests {
             from_me,
             timestamp: 10,
             text: text.to_string(),
+            kind: MessageKind::Text,
+            reactions: Vec::new(),
             status: if from_me {
                 MessageStatus::Sent
             } else {
@@ -82,6 +86,7 @@ mod tests {
             is_group: false,
             unread_count: 0,
             messages: vec![cached_message.clone()],
+            reactions: Vec::new(),
         });
         store.select_chat("123@s.whatsapp.net".to_string());
 

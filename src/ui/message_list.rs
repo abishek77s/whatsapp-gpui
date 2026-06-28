@@ -2,7 +2,7 @@ use gpui::{div, list, prelude::*, px, AnyElement, Context, MouseButton, SharedSt
 
 use crate::{
     app_state::WhatsAppViewer,
-    model::{MessageStatus, TextMessage},
+    model::{MessageKind, MessageStatus, TextMessage},
 };
 
 use super::{
@@ -145,76 +145,185 @@ fn message_row(
     let sender: SharedString = message.sender_display_name.clone().into();
     let text: SharedString = message.text.clone().into();
     let status = message_status_text(&message.status);
+    let from_me = message.from_me;
+    let avatar_label: SharedString = avatar_label(&message.sender_display_name).into();
+    let is_emoji_only = is_emoji_only(&message.text);
+    let reaction_text: SharedString = message.reactions.join(" ").into();
+    let has_reactions = !message.reactions.is_empty();
 
     div()
         .id(("message", index))
         .flex()
+        .justify_end()
+        .when(!from_me, |this| this.justify_start())
         .w_full()
-        .pb(px(8.0))
+        .pb(px(7.0))
+        .px(px(4.0))
         .child(
             div()
                 .flex()
-                .flex_col()
-                .gap(px(5.0))
-                .w_full()
-                .p(px(10.0))
-                .rounded(px(4.0))
-                .border_1()
-                .border_color(if selected {
-                    palette.accent
-                } else {
-                    palette.border
+                .items_end()
+                .gap(px(7.0))
+                .max_w(px(520.0))
+                .when(from_me, |this| this.justify_end())
+                .when(!from_me, |this| {
+                    this.child(avatar(avatar_label.clone(), palette))
                 })
-                .bg(if message.from_me {
-                    palette.bubble_out
-                } else {
-                    palette.bubble_in
-                })
-                .cursor_pointer()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, window, cx| {
-                        this.chat.select_message(message_id.clone());
-                        this.focus_handle.focus(window);
-                        cx.notify();
-                    }),
-                )
                 .child(
                     div()
                         .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .text_xs()
+                        .flex_col()
+                        .items_end()
+                        .when(!from_me, |this| this.items_start())
                         .child(
                             div()
-                                .text_color(if message.from_me {
-                                    palette.warning
-                                } else {
+                                .flex()
+                                .flex_col()
+                                .gap(px(5.0))
+                                .min_w(px(86.0))
+                                .max_w(px(460.0))
+                                .px(px(11.0))
+                                .py(px(8.0))
+                                .rounded(px(8.0))
+                                .border_1()
+                                .border_color(if selected {
                                     palette.accent
+                                } else if matches!(message.kind, MessageKind::Sticker) {
+                                    palette.border_variant
+                                } else {
+                                    palette.border
                                 })
-                                .truncate()
-                                .child(sender),
-                        )
-                        .child(
-                            div()
-                                .ml_auto()
-                                .text_color(palette.text_muted)
-                                .truncate()
-                                .child(status),
+                                .bg(if from_me {
+                                    palette.bubble_out
+                                } else if matches!(message.kind, MessageKind::Sticker) {
+                                    palette.surface
+                                } else {
+                                    palette.bubble_in
+                                })
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, window, cx| {
+                                        this.chat.select_message(message_id.clone());
+                                        this.focus_handle.focus(window);
+                                        cx.notify();
+                                    }),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .text_xs()
+                                        .child(
+                                            div()
+                                                .text_color(if from_me {
+                                                    palette.warning
+                                                } else {
+                                                    palette.accent
+                                                })
+                                                .truncate()
+                                                .child(sender),
+                                        )
+                                        .child(
+                                            div()
+                                                .ml_auto()
+                                                .text_color(palette.text_muted)
+                                                .truncate()
+                                                .child(status),
+                                        ),
+                                )
+                                .child(message_body(message, text, is_emoji_only, palette))
+                                .when(has_reactions, |this| {
+                                    this.child(
+                                        div()
+                                            .px(px(7.0))
+                                            .py(px(2.0))
+                                            .rounded(px(8.0))
+                                            .bg(palette.panel)
+                                            .text_color(palette.text)
+                                            .text_sm()
+                                            .child(reaction_text),
+                                    )
+                                }),
                         ),
                 )
-                .child(
-                    div()
-                        .text_color(if message.status == MessageStatus::Deleted {
-                            palette.text_muted
-                        } else {
-                            palette.text
-                        })
-                        .text_sm()
-                        .line_height(px(20.0))
-                        .child(text),
-                ),
+                .when(from_me, |this| this.child(avatar(avatar_label, palette))),
         )
+}
+
+fn avatar(label: SharedString, palette: Palette) -> impl IntoElement {
+    div()
+        .flex_none()
+        .w(px(30.0))
+        .h(px(30.0))
+        .mb(px(2.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(15.0))
+        .bg(palette.surface_active)
+        .border_1()
+        .border_color(palette.border_variant)
+        .text_color(palette.text)
+        .text_xs()
+        .child(label)
+}
+
+fn message_body(
+    message: &TextMessage,
+    text: SharedString,
+    is_emoji_only: bool,
+    palette: Palette,
+) -> impl IntoElement {
+    let media = matches!(
+        message.kind,
+        MessageKind::Image | MessageKind::Video | MessageKind::Sticker
+    );
+
+    div()
+        .text_color(if message.status == MessageStatus::Deleted {
+            palette.text_muted
+        } else {
+            palette.text
+        })
+        .line_height(px(20.0))
+        .when_else(
+            is_emoji_only,
+            |this| this.text_2xl().line_height(px(30.0)),
+            |this| this.text_sm(),
+        )
+        .when(media, |this| {
+            this.px(px(9.0))
+                .py(px(7.0))
+                .rounded(px(6.0))
+                .bg(palette.panel)
+                .text_color(palette.text_muted)
+        })
+        .child(text)
+}
+
+fn avatar_label(name: &str) -> String {
+    let mut initials = name
+        .split_whitespace()
+        .filter_map(|part| part.chars().next())
+        .take(2)
+        .collect::<String>();
+    if initials.is_empty() {
+        initials = "?".to_string();
+    }
+    initials.to_uppercase()
+}
+
+fn is_emoji_only(text: &str) -> bool {
+    let mut meaningful = 0;
+    for ch in text.chars().filter(|ch| !ch.is_whitespace()) {
+        meaningful += 1;
+        if meaningful > 6 || ch.is_ascii_alphanumeric() || ch.is_ascii_punctuation() {
+            return false;
+        }
+    }
+    meaningful > 0
 }
 
 fn message_status_text(status: &MessageStatus) -> SharedString {
