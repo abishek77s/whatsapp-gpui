@@ -1,0 +1,82 @@
+use std::{
+    io::{self, Write},
+    sync::mpsc,
+};
+
+use anyhow::Result;
+use whatsapp_text_viewer::{
+    qr,
+    runtime::{self, AppEvent, RuntimeConfig},
+};
+
+fn main() -> Result<()> {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+
+    let (events_tx, events_rx) = mpsc::channel();
+    let _commands = runtime::spawn_runtime(RuntimeConfig::default(), events_tx);
+
+    println!("WhatsApp text viewer");
+    println!("Session store: whatsapp.db");
+
+    while let Ok(event) = events_rx.recv() {
+        match event {
+            AppEvent::Qr { code, timeout_secs } => {
+                println!();
+                println!("QR code valid for {timeout_secs} seconds");
+                match qr::render_qr(&code) {
+                    Ok(rendered) => println!("{rendered}"),
+                    Err(error) => println!("QR render failed: {error}"),
+                }
+                println!("Payload:");
+                println!("{code}");
+                print!("Waiting for scan...\n");
+                let _ = io::stdout().flush();
+            }
+            AppEvent::Connected => {
+                println!("Connected");
+            }
+            AppEvent::LoggedOut { reason } => {
+                println!("Logged out: {reason}");
+            }
+            AppEvent::Error { message } => {
+                eprintln!("Error: {message}");
+            }
+            AppEvent::HistoryChat(chat) => {
+                println!(
+                    "Imported {} text messages from {}",
+                    chat.messages.len(),
+                    chat.title.unwrap_or(chat.jid)
+                );
+            }
+            AppEvent::TextMessage(message) => {
+                let sender = if message.from_me {
+                    "me".to_string()
+                } else {
+                    message.sender
+                };
+                println!("{sender}/{}: {}", message.chat_jid, message.text);
+            }
+            AppEvent::GroupMetadata { groups } => {
+                println!("Loaded {} participating groups", groups.len());
+            }
+            AppEvent::MessageEdited {
+                chat_jid,
+                message_id,
+                ..
+            } => {
+                println!("Edited {message_id} in {chat_jid}");
+            }
+            AppEvent::MessageDeleted {
+                chat_jid,
+                message_id,
+            } => {
+                println!("Deleted {message_id} in {chat_jid}");
+            }
+            AppEvent::CommandFailed { action, message } => {
+                eprintln!("{action} failed: {message}");
+            }
+        }
+    }
+
+    Ok(())
+}
