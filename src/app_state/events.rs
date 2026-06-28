@@ -2,11 +2,15 @@ use std::{sync::mpsc::TryRecvError, time::Duration};
 
 use gpui::{Context, Timer};
 
-use crate::{qr, runtime::AppEvent};
+use crate::{
+    qr,
+    runtime::{AppEvent, RuntimeCommand},
+};
 
 use super::{viewer::WhatsAppViewer, ConnectionState};
 
 const MEMORY_LOG_TARGET: &str = "whatsapp_text_viewer::app_state::memory";
+const CONTACT_LOG_TARGET: &str = "whatsapp_text_viewer::contact_names";
 
 impl WhatsAppViewer {
     pub(super) fn start_event_loop(cx: &mut Context<Self>) {
@@ -84,6 +88,26 @@ impl WhatsAppViewer {
                 self.qr_matrix = None;
                 self.qr_render_error = None;
                 self.qr_timeout_secs = None;
+                if !self.contact_name_sync_requested {
+                    self.contact_name_sync_requested = true;
+                    match self.command_tx.send(RuntimeCommand::SyncContactNames) {
+                        Ok(()) => {
+                            log::debug!(
+                                target: CONTACT_LOG_TARGET,
+                                "queued contact-name app-state sync after connect",
+                            );
+                            self.command_status = Some("Syncing contact names".to_string());
+                        }
+                        Err(error) => {
+                            log::warn!(
+                                target: CONTACT_LOG_TARGET,
+                                "failed to queue contact-name app-state sync: {error}",
+                            );
+                            self.command_status =
+                                Some(format!("Contact name sync failed to queue: {error}"));
+                        }
+                    }
+                }
                 false
             }
             AppEvent::LoggedOut { reason } => {
@@ -125,6 +149,36 @@ impl WhatsAppViewer {
             AppEvent::GroupMetadata { groups } => {
                 self.chat.apply_group_metadata(groups);
                 true
+            }
+            AppEvent::ContactName(update) => {
+                log::debug!(
+                    target: CONTACT_LOG_TARGET,
+                    "applying contact-name update input_jids={} name_chars={}",
+                    update.jids.len(),
+                    update.name.chars().count(),
+                );
+                let applied = self.chat.apply_contact_name(update);
+                log::debug!(
+                    target: CONTACT_LOG_TARGET,
+                    "contact-name update applied={applied}",
+                );
+                if applied {
+                    self.message_list_state
+                        .reset(self.chat.selected_message_count());
+                }
+                applied
+            }
+            AppEvent::ContactNameSyncFinished { names, collections } => {
+                log::debug!(
+                    target: CONTACT_LOG_TARGET,
+                    "contact-name app-state sync finished names={} collections={}",
+                    names,
+                    collections,
+                );
+                self.command_status = Some(format!(
+                    "Contact sync: {names} names from {collections} collections"
+                ));
+                false
             }
             AppEvent::MessageEdited {
                 chat_jid,

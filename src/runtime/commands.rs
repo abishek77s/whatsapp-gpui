@@ -5,22 +5,24 @@ use std::{
 
 use anyhow::{Context as _, Result};
 use tokio::sync::mpsc::UnboundedReceiver;
-use wa_rs::{Client, RevokeType};
+use wa_rs::{traits::Backend, Client, RevokeType};
 
 use crate::model::{MessageStatus, QuotedMessage, TextMessage};
 
 use super::{
+    contact_sync::sync_contact_names,
     message_builders::{now_unix_secs, parse_jid, reply_message, text_message},
     AppEvent, RuntimeCommand,
 };
 
 pub(super) async fn command_loop(
     client: Arc<Client>,
+    backend: Arc<dyn Backend>,
     mut command_rx: UnboundedReceiver<RuntimeCommand>,
     sender: Sender<AppEvent>,
 ) {
     while let Some(command) = command_rx.recv().await {
-        if let Err(error) = process_command(&client, command, &sender).await {
+        if let Err(error) = process_command(&client, backend.clone(), command, &sender).await {
             let _ = sender.send(AppEvent::CommandFailed {
                 action: "Command".to_string(),
                 message: format!("{error:#}"),
@@ -31,6 +33,7 @@ pub(super) async fn command_loop(
 
 async fn process_command(
     client: &Client,
+    backend: Arc<dyn Backend>,
     command: RuntimeCommand,
     sender: &Sender<AppEvent>,
 ) -> Result<()> {
@@ -80,6 +83,10 @@ async fn process_command(
                 chat_jid,
                 message_id,
             });
+        }
+        RuntimeCommand::SyncContactNames => {
+            let (names, collections) = sync_contact_names(client, backend, sender).await?;
+            let _ = sender.send(AppEvent::ContactNameSyncFinished { names, collections });
         }
     }
 

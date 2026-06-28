@@ -8,7 +8,11 @@ use wa_rs::{
 
 use crate::model::{sender_display_name, GroupChatMetadata, MessageStatus, TextMessage};
 
-use super::{conversion::history_chat_from_lazy, AppEvent};
+use super::{
+    contact_names::{contact_name_update_from_event, debug_jids, CONTACT_LOG_TARGET},
+    conversion::history_chat_from_lazy,
+    AppEvent,
+};
 
 pub(super) async fn dispatch_event(event: Event, client: Arc<Client>, sender: &Sender<AppEvent>) {
     match event {
@@ -109,6 +113,31 @@ pub(super) async fn dispatch_event(event: Event, client: Arc<Client>, sender: &S
                     MessageStatus::Received
                 },
             }));
+        }
+        Event::ContactUpdate(update) => {
+            log::debug!(
+                target: CONTACT_LOG_TARGET,
+                "received wa-rs ContactUpdate full_sync={} full_name_present={} first_name_present={} pn_present={} lid_present={}",
+                update.from_full_sync,
+                update.action.full_name.as_deref().is_some_and(|value| !value.trim().is_empty()),
+                update.action.first_name.as_deref().is_some_and(|value| !value.trim().is_empty()),
+                update.action.pn_jid.as_deref().is_some_and(|value| !value.trim().is_empty()),
+                update.action.lid_jid.as_deref().is_some_and(|value| !value.trim().is_empty()),
+            );
+            if let Some(contact_name) = contact_name_update_from_event(update) {
+                log::debug!(
+                    target: CONTACT_LOG_TARGET,
+                    "emitting contact name update from live event name_chars={} jids={}",
+                    contact_name.name.chars().count(),
+                    debug_jids(&contact_name.jids),
+                );
+                let _ = sender.send(AppEvent::ContactName(contact_name));
+            } else {
+                log::debug!(
+                    target: CONTACT_LOG_TARGET,
+                    "ignored live ContactUpdate because it had no usable saved name or JID",
+                );
+            }
         }
         _ => {}
     }

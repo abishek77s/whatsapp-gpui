@@ -8,11 +8,13 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::model::{
-    chat_title_from_jid, is_group_jid, ChatSummary, ComposeMode, GroupChatMetadata, IncomingChat,
-    MessageStatus, TextMessage,
+    chat_title_from_jid, is_group_jid, ChatSummary, ComposeMode, ContactNameUpdate,
+    GroupChatMetadata, IncomingChat, MessageStatus, TextMessage,
 };
 
 use super::InputTarget;
+
+const CONTACT_LOG_TARGET: &str = "whatsapp_text_viewer::contact_names";
 
 #[derive(Debug, Default)]
 pub struct ChatStore {
@@ -25,6 +27,7 @@ pub struct ChatStore {
     pub active_input: InputTarget,
     pub cursor_pos: usize,
     pub selected_range: Option<Range<usize>>,
+    contact_names: HashMap<String, String>,
     message_indices_by_chat: HashMap<String, Vec<usize>>,
     message_index_by_chat_and_id: HashMap<String, HashMap<String, usize>>,
     seen_messages: HashSet<String>,
@@ -45,6 +48,8 @@ pub(super) struct PersistentChatStore {
     chats: Vec<ChatSummary>,
     messages: Vec<TextMessage>,
     selected_chat: Option<String>,
+    #[serde(default)]
+    contact_names: HashMap<String, String>,
 }
 
 impl ChatStore {
@@ -53,9 +58,11 @@ impl ChatStore {
             chats: persistent.chats,
             messages: persistent.messages,
             selected_chat: persistent.selected_chat,
+            contact_names: persistent.contact_names,
             ..Default::default()
         };
 
+        store.apply_stored_contact_names();
         store.sort_messages();
         store.rebuild_message_index();
         store.rebuild_seen_messages();
@@ -73,10 +80,11 @@ impl ChatStore {
 
     pub(super) fn to_persistent(&self) -> PersistentChatStore {
         PersistentChatStore {
-            version: 1,
+            version: 2,
             chats: self.chats.clone(),
             messages: self.messages.clone(),
             selected_chat: self.selected_chat.clone(),
+            contact_names: self.contact_names.clone(),
         }
     }
 
@@ -88,13 +96,12 @@ impl ChatStore {
             unread_count,
             messages,
         } = chat;
-        let title = title
-            .filter(|title| !title.trim().is_empty())
-            .unwrap_or_else(|| chat_title_from_jid(&chat_jid));
+        let title = self.preferred_chat_title(&chat_jid, title.as_deref(), is_group);
         self.ensure_chat(&chat_jid, Some(title), is_group);
 
         let mut imported = 0;
-        for message in messages {
+        for mut message in messages {
+            self.apply_contact_name_to_message(&mut message);
             let key = message_key(&message.chat_jid, &message.id, &message.sender);
             if self.seen_messages.insert(key) {
                 self.messages.push(message);
@@ -136,6 +143,54 @@ impl ChatStore {
             }
         }
         self.sort_chats();
+    }
+
+    pub fn apply_contact_name(&mut self, update: ContactNameUpdate) -> bool {
+        let input_jids = update.jids.len();
+        let Some(name) = non_empty_trimmed(&update.name) else {
+            log::debug!(
+                target: CONTACT_LOG_TARGET,
+                "ignored contact-name update with empty name input_jids={input_jids}",
+            );
+            return false;
+        };
+
+        let mut changed = false;
+        let mut stored_jids = 0;
+        let mut unchanged_jids = 0;
+        let mut invalid_jids = 0;
+        for jid in update.jids {
+            let Some(jid) = normalized_contact_jid(&jid) else {
+                invalid_jids += 1;
+                continue;
+            };
+            if self.contact_names.get(jid.as_str()) != Some(&name) {
+                self.contact_names.insert(jid, name.clone());
+                changed = true;
+                stored_jids += 1;
+            } else {
+                unchanged_jids += 1;
+            }
+        }
+
+        let applied_existing = self.apply_stored_contact_names();
+        changed |= applied_existing;
+        log::debug!(
+            target: CONTACT_LOG_TARGET,
+            "processed contact-name update input_jids={} stored_jids={} unchanged_jids={} invalid_jids={} known_contacts={} name_chars={} applied_existing={} changed={}",
+            input_jids,
+            stored_jids,
+            unchanged_jids,
+            invalid_jids,
+            self.contact_names.len(),
+            name.chars().count(),
+            applied_existing,
+            changed,
+        );
+        if changed {
+            self.sort_chats();
+        }
+        changed
     }
 
     pub fn apply_edit(&mut self, chat_jid: &str, message_id: &str, text: String) -> bool {
@@ -277,7 +332,12 @@ impl ChatStore {
             .collect()
     }
 
-    fn merge_text_message_with_unread(&mut self, message: TextMessage, count_unread: bool) -> bool {
+    fn merge_text_message_with_unread(
+        &mut self,
+        mut message: TextMessage,
+        count_unread: bool,
+    ) -> bool {
+        self.apply_contact_name_to_message(&mut message);
         let key = message_key(&message.chat_jid, &message.id, &message.sender);
         if !self.seen_messages.insert(key) {
             return false;
@@ -309,19 +369,95 @@ impl ChatStore {
     }
 
     fn ensure_chat(&mut self, jid: &str, title: Option<String>, is_group: bool) {
-        if let Some(chat) = self.chats.iter_mut().find(|chat| chat.jid == jid) {
-            if let Some(title) = title.filter(|title| !title.trim().is_empty()) {
-                chat.title = title;
-            }
-            chat.is_group |= is_group;
+        if let Some(index) = self.chats.iter().position(|chat| chat.jid == jid) {
+            let effective_group = self.chats[index].is_group || is_group;
+            let preferred_title = self.preferred_chat_title(jid, title.as_deref(), effective_group);
+            let chat = &mut self.chats[index];
+            chat.title = preferred_title;
+            chat.is_group = effective_group;
             return;
         }
 
-        let title = title
-            .filter(|title| !title.trim().is_empty())
-            .unwrap_or_else(|| chat_title_from_jid(jid));
+        let preferred_title = self.preferred_chat_title(jid, title.as_deref(), is_group);
         self.chats
-            .push(ChatSummary::new(jid.to_string(), title, is_group));
+            .push(ChatSummary::new(jid.to_string(), preferred_title, is_group));
+    }
+
+    fn preferred_chat_title(
+        &self,
+        jid: &str,
+        explicit_title: Option<&str>,
+        is_group: bool,
+    ) -> String {
+        if !is_group {
+            if let Some(name) = self.contact_name_for_jid(jid) {
+                return name.to_string();
+            }
+        }
+
+        explicit_title
+            .and_then(non_empty_trimmed)
+            .unwrap_or_else(|| chat_title_from_jid(jid))
+    }
+
+    fn contact_name_for_jid(&self, jid: &str) -> Option<&str> {
+        self.contact_names.get(jid).map(String::as_str)
+    }
+
+    fn apply_stored_contact_names(&mut self) -> bool {
+        let mut changed = false;
+        let mut renamed_chats = 0;
+        let mut renamed_sender_labels = 0;
+
+        for index in 0..self.chats.len() {
+            if self.chats[index].is_group {
+                continue;
+            }
+            let jid = self.chats[index].jid.clone();
+            let Some(name) = self.contact_name_for_jid(&jid).map(str::to_string) else {
+                continue;
+            };
+            if self.chats[index].title != name {
+                self.chats[index].title = name;
+                changed = true;
+                renamed_chats += 1;
+            }
+        }
+
+        for index in 0..self.messages.len() {
+            if self.messages[index].from_me {
+                continue;
+            }
+            let sender = self.messages[index].sender.clone();
+            let Some(name) = self.contact_name_for_jid(&sender).map(str::to_string) else {
+                continue;
+            };
+            if self.messages[index].sender_display_name != name {
+                self.messages[index].sender_display_name = name;
+                changed = true;
+                renamed_sender_labels += 1;
+            }
+        }
+
+        log::debug!(
+            target: CONTACT_LOG_TARGET,
+            "applied stored contact names known_contacts={} renamed_chats={} renamed_sender_labels={} changed={}",
+            self.contact_names.len(),
+            renamed_chats,
+            renamed_sender_labels,
+            changed,
+        );
+        changed
+    }
+
+    fn apply_contact_name_to_message(&self, message: &mut TextMessage) {
+        if message.from_me {
+            return;
+        }
+
+        if let Some(name) = self.contact_name_for_jid(&message.sender) {
+            message.sender_display_name = name.to_string();
+        }
     }
 
     fn refresh_chat_summary(&mut self, chat_jid: &str) {
@@ -453,6 +589,12 @@ impl ChatStore {
                 .iter()
                 .map(String::capacity)
                 .sum::<usize>();
+        let contact_names_heap = self.contact_names.capacity() * 2 * size_of::<String>()
+            + self
+                .contact_names
+                .iter()
+                .map(|(jid, name)| jid.capacity() + name.capacity())
+                .sum::<usize>();
         let selected_heap = self.selected_chat.as_ref().map_or(0, String::capacity)
             + self.selected_message.as_ref().map_or(0, String::capacity)
             + self.composer_text.capacity()
@@ -483,6 +625,7 @@ impl ChatStore {
                 + indices_heap
                 + id_index_heap
                 + seen_heap
+                + contact_names_heap
                 + selected_heap,
         }
     }
@@ -496,6 +639,24 @@ fn compare_messages(left: &TextMessage, right: &TextMessage) -> Ordering {
 
 fn message_key(chat_jid: &str, id: &str, sender: &str) -> String {
     format!("{chat_jid}\0{id}\0{sender}")
+}
+
+fn normalized_contact_jid(jid: &str) -> Option<String> {
+    let jid = jid.trim();
+    if jid.is_empty() || !jid.contains('@') || is_group_jid(jid) {
+        None
+    } else {
+        Some(jid.to_string())
+    }
+}
+
+fn non_empty_trimmed(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
 }
 
 #[cfg(test)]
@@ -596,6 +757,120 @@ mod tests {
 
         assert_eq!(store.messages.len(), 1);
         assert_eq!(store.messages[0].text, "one");
+    }
+
+    #[test]
+    fn contact_name_update_renames_direct_chat_and_sender_labels() {
+        let mut store = ChatStore::default();
+        store.import_history_chat(IncomingChat {
+            jid: "123@s.whatsapp.net".to_string(),
+            title: None,
+            is_group: false,
+            unread_count: 0,
+            messages: vec![message(
+                "123@s.whatsapp.net",
+                "direct",
+                "123@s.whatsapp.net",
+                false,
+                "hi",
+            )],
+        });
+        store.import_history_chat(IncomingChat {
+            jid: "1203630@g.us".to_string(),
+            title: Some("Group Subject".to_string()),
+            is_group: true,
+            unread_count: 0,
+            messages: vec![message(
+                "1203630@g.us",
+                "group",
+                "123@s.whatsapp.net",
+                false,
+                "group hi",
+            )],
+        });
+
+        assert!(store.apply_contact_name(ContactNameUpdate {
+            jids: vec!["123@s.whatsapp.net".to_string()],
+            name: " Ada Lovelace ".to_string(),
+        }));
+
+        assert_eq!(
+            store
+                .chats
+                .iter()
+                .find(|chat| chat.jid == "123@s.whatsapp.net")
+                .map(|chat| chat.title.as_str()),
+            Some("Ada Lovelace")
+        );
+        assert_eq!(
+            store
+                .chats
+                .iter()
+                .find(|chat| chat.jid == "1203630@g.us")
+                .map(|chat| chat.title.as_str()),
+            Some("Group Subject")
+        );
+        assert!(store
+            .messages
+            .iter()
+            .filter(|message| message.sender == "123@s.whatsapp.net")
+            .all(|message| message.sender_display_name == "Ada Lovelace"));
+    }
+
+    #[test]
+    fn stored_contact_name_applies_to_later_imports_and_live_messages() {
+        let mut store = ChatStore::default();
+
+        assert!(store.apply_contact_name(ContactNameUpdate {
+            jids: vec!["123@s.whatsapp.net".to_string()],
+            name: "Ada Lovelace".to_string(),
+        }));
+
+        store.import_history_chat(IncomingChat {
+            jid: "123@s.whatsapp.net".to_string(),
+            title: Some("Profile Tag".to_string()),
+            is_group: false,
+            unread_count: 0,
+            messages: vec![message(
+                "123@s.whatsapp.net",
+                "history",
+                "123@s.whatsapp.net",
+                false,
+                "history hi",
+            )],
+        });
+        assert!(store.merge_text_message(message(
+            "1203630@g.us",
+            "live-group",
+            "123@s.whatsapp.net",
+            false,
+            "live group hi"
+        )));
+
+        assert_eq!(
+            store
+                .chats
+                .iter()
+                .find(|chat| chat.jid == "123@s.whatsapp.net")
+                .map(|chat| chat.title.as_str()),
+            Some("Ada Lovelace")
+        );
+        assert_eq!(
+            store
+                .messages
+                .iter()
+                .find(|message| message.id == "history")
+                .map(|message| message.sender_display_name.as_str()),
+            Some("Ada Lovelace")
+        );
+        assert_eq!(
+            store
+                .messages
+                .iter()
+                .find(|message| message.id == "live-group")
+                .map(|message| message.sender_display_name.as_str()),
+            Some("Ada Lovelace")
+        );
     }
 
     #[test]

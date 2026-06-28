@@ -22,15 +22,31 @@ pub(super) fn history_chat_from_lazy(lazy: LazyConversation) -> Option<IncomingC
 
     Some(IncomingChat {
         jid: jid.clone(),
-        title: conversation
-            .name
-            .clone()
-            .filter(|title| !title.trim().is_empty())
-            .or_else(|| Some(chat_title_from_jid(&jid))),
+        title: history_chat_title(
+            is_group,
+            conversation.display_name.as_deref(),
+            conversation.name.as_deref(),
+            &jid,
+        ),
         is_group,
         unread_count: conversation.unread_count.unwrap_or(0),
         messages,
     })
+}
+
+fn history_chat_title(
+    is_group: bool,
+    display_name: Option<&str>,
+    name: Option<&str>,
+    jid: &str,
+) -> Option<String> {
+    let primary = if is_group { name } else { display_name };
+    let secondary = if is_group { display_name } else { name };
+
+    primary
+        .and_then(non_empty_trimmed)
+        .or_else(|| secondary.and_then(non_empty_trimmed))
+        .or_else(|| Some(chat_title_from_jid(jid)))
 }
 
 fn text_message_from_web_message(
@@ -74,4 +90,44 @@ fn text_message_from_web_message(
             MessageStatus::Received
         },
     })
+}
+
+fn non_empty_trimmed(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn direct_history_title_prefers_display_name() {
+        assert_eq!(
+            history_chat_title(
+                false,
+                Some(" Ada Lovelace "),
+                Some("Profile Tag"),
+                "123@s.whatsapp.net"
+            ),
+            Some("Ada Lovelace".to_string())
+        );
+    }
+
+    #[test]
+    fn group_history_title_keeps_group_name_first() {
+        assert_eq!(
+            history_chat_title(
+                true,
+                Some("Participant Display"),
+                Some("Group Subject"),
+                "1203630@g.us"
+            ),
+            Some("Group Subject".to_string())
+        );
+    }
 }

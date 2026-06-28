@@ -7270,11 +7270,14 @@ dependencies = [
  "gpui",
  "libsqlite3-sys",
  "log",
+ "prost",
  "qrcode",
  "serde",
  "serde_json",
  "tokio",
  "wa-rs",
+ "wa-rs-binary",
+ "wa-rs-core",
 ]
 
 [[package]]

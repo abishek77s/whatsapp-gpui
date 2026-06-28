@@ -64,6 +64,12 @@ pub struct GroupChatMetadata {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct ContactNameUpdate {
+    pub jids: Vec<String>,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct QuotedMessage {
     pub id: String,
     pub sender: String,

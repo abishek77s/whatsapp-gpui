@@ -6,7 +6,7 @@ use std::{
 use anyhow::Result;
 use whatsapp_text_viewer::{
     qr,
-    runtime::{self, AppEvent, RuntimeConfig},
+    runtime::{self, AppEvent, RuntimeCommand, RuntimeConfig},
     tune_process_memory,
 };
 
@@ -15,7 +15,8 @@ fn main() -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
 
     let (events_tx, events_rx) = mpsc::channel();
-    let _commands = runtime::spawn_runtime(RuntimeConfig::default(), events_tx);
+    let commands = runtime::spawn_runtime(RuntimeConfig::default(), events_tx);
+    let mut contact_name_sync_requested = false;
 
     println!("WhatsApp text viewer");
     println!("Session store: whatsapp.db");
@@ -36,6 +37,13 @@ fn main() -> Result<()> {
             }
             AppEvent::Connected => {
                 println!("Connected");
+                if !contact_name_sync_requested {
+                    contact_name_sync_requested = true;
+                    match commands.send(RuntimeCommand::SyncContactNames) {
+                        Ok(()) => println!("Syncing contact names"),
+                        Err(error) => eprintln!("Contact name sync failed to queue: {error}"),
+                    }
+                }
             }
             AppEvent::LoggedOut { reason } => {
                 println!("Logged out: {reason}");
@@ -58,6 +66,16 @@ fn main() -> Result<()> {
             }
             AppEvent::GroupMetadata { groups } => {
                 println!("Loaded {} participating groups", groups.len());
+            }
+            AppEvent::ContactName(update) => {
+                println!(
+                    "Loaded contact name {} for {} JID(s)",
+                    update.name,
+                    update.jids.len()
+                );
+            }
+            AppEvent::ContactNameSyncFinished { names, collections } => {
+                println!("Contact sync loaded {names} names from {collections} collections");
             }
             AppEvent::MessageEdited {
                 chat_jid,

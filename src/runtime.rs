@@ -1,4 +1,6 @@
 mod commands;
+mod contact_names;
+mod contact_sync;
 mod conversion;
 mod events;
 mod message_builders;
@@ -17,7 +19,9 @@ use wa_rs::{
     transport::{TokioWebSocketTransportFactory, UreqHttpClient},
 };
 
-use crate::model::{GroupChatMetadata, IncomingChat, QuotedMessage, TextMessage};
+use crate::model::{
+    ContactNameUpdate, GroupChatMetadata, IncomingChat, QuotedMessage, TextMessage,
+};
 
 use self::{
     commands::command_loop,
@@ -46,6 +50,7 @@ pub enum RuntimeCommand {
         chat_jid: String,
         message_id: String,
     },
+    SyncContactNames,
 }
 
 #[derive(Clone, Debug)]
@@ -65,6 +70,11 @@ pub enum AppEvent {
     TextMessage(TextMessage),
     GroupMetadata {
         groups: Vec<GroupChatMetadata>,
+    },
+    ContactName(ContactNameUpdate),
+    ContactNameSyncFinished {
+        names: usize,
+        collections: usize,
     },
     MessageEdited {
         chat_jid: String,
@@ -139,6 +149,7 @@ pub async fn run_runtime(
             .await
             .with_context(|| format!("Failed to open SQLite session store at {db_path}"))?,
     );
+    let command_backend: Arc<dyn wa_rs::traits::Backend> = backend.clone();
 
     let event_sender = sender.clone();
     let mut bot = Bot::builder()
@@ -156,7 +167,12 @@ pub async fn run_runtime(
         .context("Failed to build WhatsApp bot")?;
 
     let client = bot.client();
-    tokio::spawn(command_loop(client, command_rx, sender.clone()));
+    tokio::spawn(command_loop(
+        client,
+        command_backend,
+        command_rx,
+        sender.clone(),
+    ));
 
     let handle = bot.run().await.context("Failed to start WhatsApp bot")?;
     handle.await.context("WhatsApp runtime task panicked")?;

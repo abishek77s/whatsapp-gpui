@@ -31,7 +31,8 @@ pub struct WhatsAppViewer {
     pub scrollbar_drag: Option<ScrollbarDrag>,
     rendered_message_chat: Option<String>,
     pub(super) events_rx: Receiver<AppEvent>,
-    command_tx: RuntimeCommandSender,
+    pub(super) command_tx: RuntimeCommandSender,
+    pub(super) contact_name_sync_requested: bool,
     pub(super) worker_finished: bool,
 }
 
@@ -64,6 +65,7 @@ impl WhatsAppViewer {
             rendered_message_chat: None,
             events_rx,
             command_tx,
+            contact_name_sync_requested: false,
             worker_finished: false,
         }
     }
