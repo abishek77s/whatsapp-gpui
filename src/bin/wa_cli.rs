@@ -7,9 +7,11 @@ use anyhow::Result;
 use whatsapp_text_viewer::{
     qr,
     runtime::{self, AppEvent, RuntimeConfig},
+    tune_process_memory,
 };
 
 fn main() -> Result<()> {
+    tune_process_memory();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
 
     let (events_tx, events_rx) = mpsc::channel();

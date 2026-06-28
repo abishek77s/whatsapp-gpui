@@ -1,7 +1,8 @@
 use gpui::{prelude::*, px, size, App, Application, Bounds, WindowBounds, WindowOptions};
-use whatsapp_text_viewer::app_state::WhatsAppViewer;
+use whatsapp_text_viewer::{app_state::WhatsAppViewer, tune_process_memory};
 
 fn main() {
+    tune_process_memory();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
 
     Application::new().run(|cx: &mut App| {

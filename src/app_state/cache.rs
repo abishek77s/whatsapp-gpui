@@ -1,5 +1,7 @@
 use std::path::Path;
 
+use crate::memory::trim_process_heap;
+
 use super::{
     chat_store::{ChatStore, PersistentChatStore},
     sqlite::SqliteConnection,
@@ -17,15 +19,19 @@ pub(super) fn load_chat_cache(path: impl AsRef<Path>) -> Result<Option<ChatStore
 
     let persistent =
         serde_json::from_slice::<PersistentChatStore>(&data).map_err(|error| error.to_string())?;
-    Ok(Some(ChatStore::from_persistent(persistent)))
+    let chat = ChatStore::from_persistent(persistent);
+    trim_process_heap();
+    Ok(Some(chat))
 }
 
 pub(super) fn save_chat_cache(path: impl AsRef<Path>, chat: &ChatStore) -> Result<(), String> {
     let db = SqliteConnection::open(path.as_ref())?;
     db.ensure_cache_table()?;
-    let data =
-        serde_json::to_vec_pretty(&chat.to_persistent()).map_err(|error| error.to_string())?;
-    db.save_cache(CHAT_CACHE_KEY, &data)
+    let data = serde_json::to_vec(&chat.to_persistent()).map_err(|error| error.to_string())?;
+    let result = db.save_cache(CHAT_CACHE_KEY, &data);
+    drop(data);
+    trim_process_heap();
+    result
 }
 
 #[cfg(test)]

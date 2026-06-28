@@ -109,7 +109,7 @@ pub fn spawn_runtime(config: RuntimeConfig, sender: Sender<AppEvent>) -> Runtime
     let (command_tx, command_rx) = mpsc::unbounded_channel();
 
     thread::spawn(move || {
-        let runtime = match tokio::runtime::Builder::new_multi_thread()
+        let runtime = match tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
         {
