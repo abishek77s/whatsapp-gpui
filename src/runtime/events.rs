@@ -1,0 +1,138 @@
+use std::sync::{mpsc::Sender, Arc};
+
+use wa_rs::{
+    proto_helpers::MessageExt,
+    types::{events::Event, message::EditAttribute},
+    Client,
+};
+
+use crate::model::{sender_display_name, GroupChatMetadata, MessageStatus, TextMessage};
+
+use super::{conversion::history_chat_from_lazy, AppEvent};
+
+pub(super) async fn dispatch_event(event: Event, client: Arc<Client>, sender: &Sender<AppEvent>) {
+    match event {
+        Event::PairingQrCode { code, timeout } => {
+            let _ = sender.send(AppEvent::Qr {
+                code,
+                timeout_secs: timeout.as_secs(),
+            });
+        }
+        Event::Connected(_) => {
+            let _ = sender.send(AppEvent::Connected);
+            dispatch_group_metadata(client, sender).await;
+        }
+        Event::LoggedOut(logged_out) => {
+            let _ = sender.send(AppEvent::LoggedOut {
+                reason: format!("{:?}", logged_out.reason),
+            });
+        }
+        Event::PairError(error) => {
+            send_error(sender, format!("Pairing failed: {}", error.error));
+        }
+        Event::ConnectFailure(failure) => {
+            send_error(
+                sender,
+                format!(
+                    "Connection failed: {:?}: {}",
+                    failure.reason, failure.message
+                ),
+            );
+        }
+        Event::Disconnected(_) => {
+            send_error(sender, "Disconnected from WhatsApp".to_string());
+        }
+        Event::StreamError(error) => {
+            send_error(sender, format!("WhatsApp stream error: {}", error.code));
+        }
+        Event::ClientOutdated(_) => {
+            send_error(sender, "WhatsApp client version is outdated".to_string());
+        }
+        Event::TemporaryBan(ban) => {
+            send_error(sender, format!("Temporary ban: {:?}", ban.code));
+        }
+        Event::JoinedGroup(lazy) => {
+            if let Some(chat) = history_chat_from_lazy(lazy) {
+                let _ = sender.send(AppEvent::HistoryChat(chat));
+            }
+        }
+        Event::Message(message, info) => {
+            let chat_jid = info.source.chat.to_string();
+            let message_id = info.id.to_string();
+
+            if matches!(
+                info.edit,
+                EditAttribute::SenderRevoke | EditAttribute::AdminRevoke
+            ) {
+                let target_id = info
+                    .meta_info
+                    .target_id
+                    .as_ref()
+                    .map(ToString::to_string)
+                    .unwrap_or(message_id);
+                let _ = sender.send(AppEvent::MessageDeleted {
+                    chat_jid,
+                    message_id: target_id,
+                });
+                return;
+            }
+
+            let Some(text) = message.text_content().filter(|text| !text.is_empty()) else {
+                return;
+            };
+
+            if info.edit == EditAttribute::MessageEdit {
+                let _ = sender.send(AppEvent::MessageEdited {
+                    chat_jid,
+                    message_id,
+                    text: text.to_string(),
+                });
+                return;
+            }
+
+            let sender_jid = info.source.sender.to_string();
+            let from_me = info.source.is_from_me;
+            let sender_display_name =
+                sender_display_name(&sender_jid, Some(&info.push_name), from_me);
+
+            let _ = sender.send(AppEvent::TextMessage(TextMessage {
+                id: message_id,
+                chat_jid,
+                sender: sender_jid,
+                sender_display_name,
+                from_me,
+                timestamp: info.timestamp.timestamp(),
+                text: text.to_string(),
+                status: if from_me {
+                    MessageStatus::Sent
+                } else {
+                    MessageStatus::Received
+                },
+            }));
+        }
+        _ => {}
+    }
+}
+
+async fn dispatch_group_metadata(client: Arc<Client>, sender: &Sender<AppEvent>) {
+    match client.groups().get_participating().await {
+        Ok(groups) => {
+            let groups = groups
+                .into_values()
+                .map(|group| GroupChatMetadata {
+                    jid: group.id.to_string(),
+                    title: group.subject,
+                    participant_count: group.participants.len(),
+                })
+                .collect::<Vec<_>>();
+            let _ = sender.send(AppEvent::GroupMetadata { groups });
+        }
+        Err(error) => {
+            log::warn!("Failed to fetch group metadata: {error:#}");
+        }
+    }
+}
+
+pub(super) fn send_error(sender: &Sender<AppEvent>, message: String) {
+    let _ = sender.send(AppEvent::Error { message });
+}

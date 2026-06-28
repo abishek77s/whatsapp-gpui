@@ -29,7 +29,7 @@ fn main() -> Result<()> {
                 }
                 println!("Payload:");
                 println!("{code}");
-                print!("Waiting for scan...\n");
+                println!("Waiting for scan...");
                 let _ = io::stdout().flush();
             }
             AppEvent::Connected => {

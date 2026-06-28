@@ -71,17 +71,14 @@ pub struct QuotedMessage {
     pub text: String,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 pub enum ComposeMode {
+    #[default]
     New,
     Reply(QuotedMessage),
-    Edit { message_id: String },
-}
-
-impl Default for ComposeMode {
-    fn default() -> Self {
-        Self::New
-    }
+    Edit {
+        message_id: String,
+    },
 }
 
 pub fn is_group_jid(jid: &str) -> bool {

@@ -12,7 +12,7 @@ fn main() {
                 ..Default::default()
             },
             |window, cx| {
-                let app = cx.new(|cx| WhatsAppViewer::new(cx));
+                let app = cx.new(WhatsAppViewer::new);
                 let focus_handle = app.read(cx).focus_handle.clone();
                 window.focus(&focus_handle);
                 app
