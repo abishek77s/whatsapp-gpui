@@ -9,22 +9,59 @@ set -euo pipefail
 
 # ── defaults ──────────────────────────────────────────────────────────────────
 PROFILE="dev"
-BUILD_FLAG=""
+BUILD_ARGS=()
 BINARY="./target/debug/wa_gpui"
 SAMPLE_INTERVAL=2      # seconds between RSS samples
 MAX_SAMPLES=600        # safety cap (~20 min at 2s interval)
 LOG_FILE=$(mktemp /tmp/wa_gpui_mem_XXXXXX.log)
 
+usage() {
+  cat <<'EOF'
+Usage: ./mem_check.sh [--release] [--samples N] [--interval S]
+
+Options:
+  --release      Profile target/release/wa_gpui instead of target/debug/wa_gpui
+  --samples N    Stop after N RSS samples (default: 600)
+  --interval S   Seconds between RSS samples (default: 2)
+EOF
+}
+
+need_value() {
+  local option=$1
+  local value=${2:-}
+  if [[ -z "$value" || "$value" == --* ]]; then
+    echo "Missing value for ${option}"
+    usage
+    exit 1
+  fi
+}
+
 # ── arg parsing ───────────────────────────────────────────────────────────────
 while [[ $# -gt 0 ]]; do
   case $1 in
-    --release)  PROFILE="release"; BUILD_FLAG="--release"; BINARY="./target/release/wa_gpui" ;;
-    --samples)  MAX_SAMPLES="$2"; shift ;;
-    --interval) SAMPLE_INTERVAL="$2"; shift ;;
-    *) echo "Unknown arg: $1"; exit 1 ;;
+    --release)  PROFILE="release"; BUILD_ARGS=(--release); BINARY="./target/release/wa_gpui" ;;
+    --samples)  need_value "$1" "${2:-}"; MAX_SAMPLES="$2"; shift ;;
+    --interval) need_value "$1" "${2:-}"; SAMPLE_INTERVAL="$2"; shift ;;
+    -h|--help)  usage; exit 0 ;;
+    *) echo "Unknown arg: $1"; usage; exit 1 ;;
   esac
   shift
 done
+
+if ! [[ "$MAX_SAMPLES" =~ ^[0-9]+$ ]] || (( MAX_SAMPLES < 1 )); then
+  echo "--samples must be a positive integer"
+  exit 1
+fi
+
+if ! [[ "$SAMPLE_INTERVAL" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+  echo "--interval must be a positive number"
+  exit 1
+fi
+
+if ! awk -v interval="$SAMPLE_INTERVAL" 'BEGIN { exit !(interval > 0) }'; then
+  echo "--interval must be greater than 0"
+  exit 1
+fi
 
 # ── colours ───────────────────────────────────────────────────────────────────
 bold=$'\e[1m'; cyan=$'\e[36m'; green=$'\e[32m'; yellow=$'\e[33m'; reset=$'\e[0m'
@@ -37,7 +74,15 @@ echo ""
 
 # ── build ─────────────────────────────────────────────────────────────────────
 echo "${bold}▶ Building...${reset}"
-cargo build $BUILD_FLAG --bin wa_gpui 2>&1 | grep -E "^(error|warning\[|Compiling|Finished)" || true
+BUILD_LOG=$(mktemp /tmp/wa_gpui_build_XXXXXX.log)
+if cargo build "${BUILD_ARGS[@]}" --bin wa_gpui >"${BUILD_LOG}" 2>&1; then
+  grep -E "^(error|warning|[[:space:]]+Compiling|[[:space:]]+Finished)" "${BUILD_LOG}" || true
+else
+  cat "${BUILD_LOG}"
+  rm -f "${BUILD_LOG}"
+  exit 1
+fi
+rm -f "${BUILD_LOG}"
 echo ""
 
 # ── launch app ────────────────────────────────────────────────────────────────
@@ -57,9 +102,12 @@ PEAK_RSS=0
 SAMPLE_N=0
 
 cleanup() {
-  echo ""
-  echo "${bold}▶ Stopping app (PID ${APP_PID})...${reset}"
-  kill "$APP_PID" 2>/dev/null || true
+  trap - EXIT INT TERM
+  if [[ -n "${APP_PID:-}" ]] && kill -0 "$APP_PID" 2>/dev/null; then
+    echo ""
+    echo "${bold}▶ Stopping app (PID ${APP_PID})...${reset}"
+    kill "$APP_PID" 2>/dev/null || true
+  fi
   wait "$APP_PID" 2>/dev/null || true
   print_summary
   rm -f "${LOG_FILE}.stdout"
@@ -77,7 +125,8 @@ print_summary() {
     echo "  ${yellow}No RSS samples collected (app may not have started).${reset}"
   else
     local first="${RSS_VALUES[0]}"
-    local last="${RSS_VALUES[-1]}"
+    local last_index=$((${#RSS_VALUES[@]} - 1))
+    local last="${RSS_VALUES[$last_index]}"
     local avg=0
     for v in "${RSS_VALUES[@]}"; do (( avg += v )); done
     (( avg = avg / ${#RSS_VALUES[@]} ))
@@ -93,11 +142,13 @@ print_summary() {
   echo "${bold}  Chat-store heap log lines:${reset}"
   if grep -q "estimated_heap_bytes" "$LOG_FILE" 2>/dev/null; then
     grep "estimated_heap_bytes" "$LOG_FILE" | while IFS= read -r line; do
-      # extract fields
-      chats=$(echo "$line"      | grep -oP 'chats=\K[0-9]+')
-      messages=$(echo "$line"   | grep -oP 'messages=\K[0-9]+')
-      heap=$(echo "$line"       | grep -oP 'estimated_heap_bytes=\K[0-9]+')
-      heap_mb=$(echo "scale=2; $heap / 1048576" | bc)
+      chats=""
+      messages=""
+      heap=""
+      [[ "$line" =~ chats=([0-9]+) ]] && chats="${BASH_REMATCH[1]}"
+      [[ "$line" =~ messages=([0-9]+) ]] && messages="${BASH_REMATCH[1]}"
+      [[ "$line" =~ estimated_heap_bytes=([0-9]+) ]] && heap="${BASH_REMATCH[1]}"
+      heap_mb=$(bytes_to_mb "$heap")
       printf "    chats=%-6s  messages=%-8s  heap=%-10s (%s MB)\n" \
         "$chats" "$messages" "$heap" "$heap_mb"
     done
@@ -112,8 +163,12 @@ print_summary() {
 
 kb_to_mb() {
   local kb=$1
-  local mb=$(echo "scale=1; $kb / 1024" | bc)
-  printf "%s KB  (~%s MB)" "$kb" "$mb"
+  awk -v kb="$kb" 'BEGIN { printf "%s KB  (~%.1f MB)", kb, kb / 1024 }'
+}
+
+bytes_to_mb() {
+  local bytes=${1:-0}
+  awk -v bytes="$bytes" 'BEGIN { printf "%.2f", bytes / 1048576 }'
 }
 
 # wait for app to be ready
@@ -131,7 +186,7 @@ while kill -0 "$APP_PID" 2>/dev/null && [[ $SAMPLE_N -lt $MAX_SAMPLES ]]; do
     (( RSS > PEAK_RSS )) && PEAK_RSS=$RSS
     (( SAMPLE_N++ ))
     printf "  %-6d  %s KB  (~%s MB)\n" \
-      "$SAMPLE_N" "$RSS" "$(echo "scale=1; $RSS/1024" | bc)"
+      "$SAMPLE_N" "$RSS" "$(awk -v rss="$RSS" 'BEGIN { printf "%.1f", rss / 1024 }')"
   fi
   sleep "$SAMPLE_INTERVAL"
 done
