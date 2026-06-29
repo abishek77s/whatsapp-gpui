@@ -164,6 +164,8 @@ impl WhatsAppViewer {
                 let jid = update.jid.clone();
                 let applied = self.chat.apply_profile_picture(update);
                 if applied {
+                    self.invalidate_profile_picture_image(&jid);
+                    self.cache_profile_picture_image(&jid);
                     self.message_list_state
                         .reset(self.chat.selected_message_count());
                     self.command_status = Some(format!("Loaded profile picture for {jid}"));

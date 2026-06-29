@@ -290,6 +290,12 @@ impl ChatStore {
         self.profile_picture_media.get(jid)
     }
 
+    pub fn profile_picture_media_entries(&self) -> impl Iterator<Item = (&str, &MessageMedia)> {
+        self.profile_picture_media
+            .iter()
+            .map(|(jid, media)| (jid.as_str(), media))
+    }
+
     pub fn profile_picture_jids(&self) -> Vec<String> {
         let mut jids = HashSet::new();
         for chat in &self.chats {

@@ -2,10 +2,12 @@ mod cache;
 mod chat_store;
 mod composer_state;
 mod events;
+mod media_cache;
 mod sqlite;
 mod viewer;
 
 pub use chat_store::{ChatStore, ChatStoreMemoryFootprint};
+pub use media_cache::UiImageCache;
 pub use viewer::WhatsAppViewer;
 
 use gpui::Pixels;

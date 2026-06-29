@@ -1,15 +1,18 @@
 use std::{
     collections::HashSet,
-    sync::mpsc::{self, Receiver},
+    sync::{
+        mpsc::{self, Receiver},
+        Arc,
+    },
 };
 
 use gpui::{
-    px, App, Context, FocusHandle, Focusable, ListAlignment, ListOffset, ListState,
+    px, App, Context, FocusHandle, Focusable, Image, ListAlignment, ListOffset, ListState,
     UniformListScrollHandle,
 };
 
 use crate::{
-    model::{ComposeMode, MessageStatus},
+    model::{ComposeMode, MessageStatus, TextMessage},
     qr::QrMatrix,
     runtime::{self, AppEvent, RuntimeCommand, RuntimeCommandSender, RuntimeConfig},
 };
@@ -17,6 +20,7 @@ use crate::{
 use super::{
     cache::{load_chat_cache, save_chat_cache, CHAT_CACHE_DB_PATH},
     chat_store::ChatStore,
+    media_cache::UiImageCache,
     ConnectionState, ScrollbarDrag,
 };
 
@@ -34,6 +38,8 @@ pub struct WhatsAppViewer {
     pub chat_list_scroll_handle: UniformListScrollHandle,
     pub message_list_state: ListState,
     pub scrollbar_drag: Option<ScrollbarDrag>,
+    profile_picture_images: UiImageCache,
+    message_media_images: UiImageCache,
     rendered_message_chat: Option<String>,
     pub(super) events_rx: Receiver<AppEvent>,
     pub(super) command_tx: RuntimeCommandSender,
@@ -54,6 +60,7 @@ impl WhatsAppViewer {
                 Some(format!("Chat cache load failed: {error}")),
             ),
         };
+        let profile_picture_images = preloaded_profile_picture_images(&chat);
         Self::start_event_loop(cx);
 
         Self {
@@ -68,6 +75,8 @@ impl WhatsAppViewer {
             chat_list_scroll_handle: UniformListScrollHandle::new(),
             message_list_state: ListState::new(0, ListAlignment::Bottom, px(600.0)),
             scrollbar_drag: None,
+            profile_picture_images,
+            message_media_images: UiImageCache::default(),
             rendered_message_chat: None,
             events_rx,
             command_tx,
@@ -97,6 +106,28 @@ impl WhatsAppViewer {
             item_ix: self.chat.selected_message_count(),
             offset_in_item: px(0.0),
         });
+    }
+
+    pub(crate) fn profile_picture_image(&self, jid: &str) -> Option<Arc<Image>> {
+        self.chat
+            .profile_picture_media(jid)
+            .map(|media| self.profile_picture_images.get_or_insert(jid, media))
+    }
+
+    pub(crate) fn message_media_image(&self, message: &TextMessage) -> Option<Arc<Image>> {
+        let media = message.media.as_ref()?;
+        let key = message_media_image_key(message);
+        Some(self.message_media_images.get_or_insert(&key, media))
+    }
+
+    pub(super) fn cache_profile_picture_image(&self, jid: &str) {
+        if let Some(media) = self.chat.profile_picture_media(jid) {
+            self.profile_picture_images.get_or_insert(jid, media);
+        }
+    }
+
+    pub(super) fn invalidate_profile_picture_image(&self, jid: &str) {
+        self.profile_picture_images.remove(jid);
     }
 
     pub(super) fn invalidate_message_row(&mut self, chat_jid: &str, message_id: &str) {
@@ -233,6 +264,18 @@ fn sync_list_count(state: &ListState, new_count: usize) {
     } else if new_count < old_count {
         state.splice(new_count..old_count, 0);
     }
+}
+
+fn preloaded_profile_picture_images(chat: &ChatStore) -> UiImageCache {
+    let cache = UiImageCache::default();
+    for (jid, media) in chat.profile_picture_media_entries() {
+        cache.get_or_insert(jid, media);
+    }
+    cache
+}
+
+fn message_media_image_key(message: &TextMessage) -> String {
+    format!("{}\0{}", message.chat_jid, message.id)
 }
 
 impl Focusable for WhatsAppViewer {

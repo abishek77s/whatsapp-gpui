@@ -1,3 +1,12 @@
+## Warning
+
+Using this project may violate WhatsApp's Terms of Service. 
+I don't advice to use it and this project is experimental
+Your WhatsApp account may become unusable, restricted, or banned.
+
+This project is experimental and unofficial. It is not affiliated with,
+endorsed by, or supported by WhatsApp or Meta.
+
 # GPUI WhatsApp
 
 This project was built in 3 hours using Codex in GPUI. I do not know how to
@@ -24,11 +33,3 @@ Thanks to the projects that made this possible:
 - [whatsmeow](https://github.com/tulir/whatsmeow)
 - [whatsapp-rust](https://github.com/jlucaso1/whatsapp-rust)
 - [wa-rs](https://github.com/homunbot/wa-rs)
-
-## Warning
-
-Using this project may violate WhatsApp's Terms of Service. Use it with
-caution. Your WhatsApp account may become unusable, restricted, or banned.
-
-This project is experimental and unofficial. It is not affiliated with,
-endorsed by, or supported by WhatsApp or Meta.

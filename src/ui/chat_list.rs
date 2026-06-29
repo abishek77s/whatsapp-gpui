@@ -1,14 +1,11 @@
 use std::sync::Arc;
 
 use gpui::{
-    div, img, prelude::*, px, uniform_list, AnyElement, Context, Image, ImageFormat, MouseButton,
-    ObjectFit, SharedString,
+    div, img, prelude::*, px, uniform_list, AnyElement, Context, Image, MouseButton, ObjectFit,
+    SharedString,
 };
 
-use crate::{
-    app_state::WhatsAppViewer,
-    model::{ChatSummary, MessageMedia, MessageMediaFormat},
-};
+use crate::{app_state::WhatsAppViewer, model::ChatSummary};
 
 use super::{
     palette::Palette,
@@ -59,7 +56,7 @@ pub(super) fn chat_list(
                                     index,
                                     chat,
                                     this.chat.selected_chat.as_deref() == Some(chat.jid.as_str()),
-                                    this.chat.profile_picture_media(&chat.jid).cloned(),
+                                    this.profile_picture_image(&chat.jid),
                                     palette,
                                     cx,
                                 ))
@@ -82,7 +79,7 @@ fn chat_row(
     index: usize,
     chat: &ChatSummary,
     selected: bool,
-    avatar_media: Option<MessageMedia>,
+    avatar_image: Option<Arc<Image>>,
     palette: Palette,
     cx: &mut Context<WhatsAppViewer>,
 ) -> impl IntoElement {
@@ -131,7 +128,7 @@ fn chat_row(
                 cx.notify();
             }),
         )
-        .child(chat_avatar(avatar_label, avatar_media, palette))
+        .child(chat_avatar(avatar_label, avatar_image, palette))
         .child(
             div()
                 .flex()
@@ -191,7 +188,7 @@ fn chat_row(
         )
 }
 
-fn chat_avatar(label: SharedString, media: Option<MessageMedia>, palette: Palette) -> AnyElement {
+fn chat_avatar(label: SharedString, image: Option<Arc<Image>>, palette: Palette) -> AnyElement {
     let fallback_label = label.clone();
     div()
         .flex_none()
@@ -199,20 +196,17 @@ fn chat_avatar(label: SharedString, media: Option<MessageMedia>, palette: Palett
         .h(px(36.0))
         .rounded(px(18.0))
         .overflow_hidden()
-        .child(media.map_or_else(
+        .child(image.map_or_else(
             || avatar_initials(label, palette).into_any_element(),
-            |media| {
-                img(Arc::new(Image::from_bytes(
-                    image_format(media.format),
-                    media.bytes,
-                )))
-                .w(px(36.0))
-                .h(px(36.0))
-                .object_fit(ObjectFit::Cover)
-                .with_fallback(move || {
-                    avatar_initials(fallback_label.clone(), palette).into_any_element()
-                })
-                .into_any_element()
+            |image| {
+                img(image)
+                    .w(px(36.0))
+                    .h(px(36.0))
+                    .object_fit(ObjectFit::Cover)
+                    .with_fallback(move || {
+                        avatar_initials(fallback_label.clone(), palette).into_any_element()
+                    })
+                    .into_any_element()
             },
         ))
         .into_any_element()
@@ -242,13 +236,4 @@ fn avatar_label(name: &str) -> String {
         initials = "?".to_string();
     }
     initials.to_uppercase()
-}
-
-fn image_format(format: MessageMediaFormat) -> ImageFormat {
-    match format {
-        MessageMediaFormat::Png => ImageFormat::Png,
-        MessageMediaFormat::Jpeg => ImageFormat::Jpeg,
-        MessageMediaFormat::Webp => ImageFormat::Webp,
-        MessageMediaFormat::Gif => ImageFormat::Gif,
-    }
 }

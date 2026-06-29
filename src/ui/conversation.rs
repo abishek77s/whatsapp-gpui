@@ -1,14 +1,11 @@
 use std::sync::Arc;
 
 use gpui::{
-    div, img, prelude::*, px, AnyElement, ClipboardItem, Context, Image, ImageFormat, MouseButton,
-    ObjectFit, SharedString,
+    div, img, prelude::*, px, AnyElement, ClipboardItem, Context, Image, MouseButton, ObjectFit,
+    SharedString,
 };
 
-use crate::{
-    app_state::WhatsAppViewer,
-    model::{MessageMedia, MessageMediaFormat, MessageStatus},
-};
+use crate::{app_state::WhatsAppViewer, model::MessageStatus};
 
 use super::palette::Palette;
 
@@ -23,9 +20,7 @@ pub(super) fn conversation_header(
         .unwrap_or_else(|| "Select a chat".to_string())
         .into();
     let avatar_label: SharedString = avatar_label(&title).into();
-    let avatar_media = selected_chat
-        .and_then(|chat| app.chat.profile_picture_media(&chat.jid))
-        .cloned();
+    let avatar_image = selected_chat.and_then(|chat| app.profile_picture_image(&chat.jid));
     let subtitle: SharedString = selected_chat
         .map(|chat| {
             if chat.is_group {
@@ -54,7 +49,7 @@ pub(super) fn conversation_header(
                 .items_center()
                 .gap(px(9.0))
                 .min_w(px(0.0))
-                .child(header_avatar(avatar_label, avatar_media, palette))
+                .child(header_avatar(avatar_label, avatar_image, palette))
                 .child(
                     div()
                         .flex()
@@ -80,7 +75,7 @@ pub(super) fn conversation_header(
         .child(div().text_xs().text_color(palette.text_muted).child(detail))
 }
 
-fn header_avatar(label: SharedString, media: Option<MessageMedia>, palette: Palette) -> AnyElement {
+fn header_avatar(label: SharedString, image: Option<Arc<Image>>, palette: Palette) -> AnyElement {
     let fallback_label = label.clone();
     div()
         .flex_none()
@@ -88,20 +83,17 @@ fn header_avatar(label: SharedString, media: Option<MessageMedia>, palette: Pale
         .h(px(34.0))
         .rounded(px(17.0))
         .overflow_hidden()
-        .child(media.map_or_else(
+        .child(image.map_or_else(
             || avatar_initials(label, palette).into_any_element(),
-            |media| {
-                img(Arc::new(Image::from_bytes(
-                    image_format(media.format),
-                    media.bytes,
-                )))
-                .w(px(34.0))
-                .h(px(34.0))
-                .object_fit(ObjectFit::Cover)
-                .with_fallback(move || {
-                    avatar_initials(fallback_label.clone(), palette).into_any_element()
-                })
-                .into_any_element()
+            |image| {
+                img(image)
+                    .w(px(34.0))
+                    .h(px(34.0))
+                    .object_fit(ObjectFit::Cover)
+                    .with_fallback(move || {
+                        avatar_initials(fallback_label.clone(), palette).into_any_element()
+                    })
+                    .into_any_element()
             },
         ))
         .into_any_element()
@@ -131,15 +123,6 @@ fn avatar_label(name: &str) -> String {
         initials = "?".to_string();
     }
     initials.to_uppercase()
-}
-
-fn image_format(format: MessageMediaFormat) -> ImageFormat {
-    match format {
-        MessageMediaFormat::Png => ImageFormat::Png,
-        MessageMediaFormat::Jpeg => ImageFormat::Jpeg,
-        MessageMediaFormat::Webp => ImageFormat::Webp,
-        MessageMediaFormat::Gif => ImageFormat::Gif,
-    }
 }
 
 pub(super) fn message_actions(
