@@ -38,7 +38,8 @@ pub(super) fn save_chat_cache(path: impl AsRef<Path>, chat: &ChatStore) -> Resul
 mod tests {
     use super::*;
     use crate::model::{
-        chat_title_from_jid, IncomingChat, MessageKind, MessageStatus, TextMessage,
+        chat_title_from_jid, IncomingChat, MessageKind, MessageMedia, MessageMediaFormat,
+        MessageStatus, ProfilePictureUpdate, TextMessage,
     };
 
     fn message(chat_jid: &str, id: &str, sender: &str, from_me: bool, text: &str) -> TextMessage {
@@ -56,6 +57,7 @@ mod tests {
             text: text.to_string(),
             kind: MessageKind::Text,
             reactions: Vec::new(),
+            media: None,
             status: if from_me {
                 MessageStatus::Sent
             } else {
@@ -88,6 +90,14 @@ mod tests {
             messages: vec![cached_message.clone()],
             reactions: Vec::new(),
         });
+        store.apply_profile_picture(ProfilePictureUpdate {
+            jid: "123@s.whatsapp.net".to_string(),
+            url: "https://example.com/avatar.jpg".to_string(),
+            media: Some(MessageMedia {
+                format: MessageMediaFormat::Jpeg,
+                bytes: vec![0xff, 0xd8, 0xff, 0xdb],
+            }),
+        });
         store.select_chat("123@s.whatsapp.net".to_string());
 
         super::save_chat_cache(&path, &store).unwrap();
@@ -98,6 +108,17 @@ mod tests {
         assert_eq!(loaded.messages.len(), 1);
         assert_eq!(loaded.selected_chat.as_deref(), Some("123@s.whatsapp.net"));
         assert_eq!(loaded.selected_message_count(), 1);
+        assert_eq!(
+            loaded.profile_picture_url("123@s.whatsapp.net"),
+            Some("https://example.com/avatar.jpg")
+        );
+        assert_eq!(
+            loaded.profile_picture_media("123@s.whatsapp.net"),
+            Some(&MessageMedia {
+                format: MessageMediaFormat::Jpeg,
+                bytes: vec![0xff, 0xd8, 0xff, 0xdb],
+            })
+        );
         assert!(!loaded.merge_text_message(cached_message));
         assert_eq!(loaded.messages.len(), 1);
     }

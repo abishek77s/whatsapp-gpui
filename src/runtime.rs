@@ -20,7 +20,8 @@ use wa_rs::{
 };
 
 use crate::model::{
-    ContactNameUpdate, GroupChatMetadata, IncomingChat, MessageReaction, QuotedMessage, TextMessage,
+    ContactNameUpdate, GroupChatMetadata, IncomingChat, MessageReaction, ProfilePictureUpdate,
+    QuotedMessage, TextMessage,
 };
 
 use self::{
@@ -50,7 +51,17 @@ pub enum RuntimeCommand {
         chat_jid: String,
         message_id: String,
     },
+    ReactToMessage {
+        chat_jid: String,
+        message_id: String,
+        sender: String,
+        from_me: bool,
+        emoji: String,
+    },
     SyncContactNames,
+    SyncProfilePictures {
+        jids: Vec<String>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -69,6 +80,7 @@ pub enum AppEvent {
     HistoryChat(IncomingChat),
     TextMessage(TextMessage),
     MessageReaction(MessageReaction),
+    ProfilePicture(ProfilePictureUpdate),
     GroupMetadata {
         groups: Vec<GroupChatMetadata>,
     },

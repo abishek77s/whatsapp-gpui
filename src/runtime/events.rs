@@ -12,7 +12,9 @@ use crate::model::{sender_display_name, GroupChatMetadata, MessageStatus, TextMe
 
 use super::{
     contact_names::{contact_name_update_from_event, debug_jids, CONTACT_LOG_TARGET},
-    conversion::{display_content, history_chat_from_lazy, reaction_from_message},
+    conversion::{
+        display_content, downloadable_sticker_media, history_chat_from_lazy, reaction_from_message,
+    },
     AppEvent,
 };
 
@@ -58,7 +60,7 @@ pub(super) async fn dispatch_event(event: Event, client: Arc<Client>, sender: &S
             send_error(sender, format!("Temporary ban: {:?}", ban.code));
         }
         Event::JoinedGroup(lazy) => {
-            if let Some(chat) = history_chat_from_lazy(lazy) {
+            if let Some(chat) = history_chat_from_lazy(lazy, &client).await {
                 let _ = sender.send(AppEvent::HistoryChat(chat));
             }
         }
@@ -105,6 +107,7 @@ pub(super) async fn dispatch_event(event: Event, client: Arc<Client>, sender: &S
             let from_me = info.source.is_from_me;
             let sender_display_name =
                 sender_display_name(&sender_jid, Some(&info.push_name), from_me);
+            let media = downloadable_sticker_media(&client, &message).await;
 
             let _ = sender.send(AppEvent::TextMessage(TextMessage {
                 id: message_id,
@@ -116,6 +119,7 @@ pub(super) async fn dispatch_event(event: Event, client: Arc<Client>, sender: &S
                 text,
                 kind,
                 reactions: Vec::new(),
+                media,
                 status: if from_me {
                     MessageStatus::Sent
                 } else {

@@ -1,6 +1,14 @@
-use gpui::{div, prelude::*, px, AnyElement, ClipboardItem, Context, MouseButton, SharedString};
+use std::sync::Arc;
 
-use crate::{app_state::WhatsAppViewer, model::MessageStatus};
+use gpui::{
+    div, img, prelude::*, px, AnyElement, ClipboardItem, Context, Image, ImageFormat, MouseButton,
+    ObjectFit, SharedString,
+};
+
+use crate::{
+    app_state::WhatsAppViewer,
+    model::{MessageMedia, MessageMediaFormat, MessageStatus},
+};
 
 use super::palette::Palette;
 
@@ -14,6 +22,10 @@ pub(super) fn conversation_header(
         .map(|chat| chat.title.clone())
         .unwrap_or_else(|| "Select a chat".to_string())
         .into();
+    let avatar_label: SharedString = avatar_label(&title).into();
+    let avatar_media = selected_chat
+        .and_then(|chat| app.chat.profile_picture_media(&chat.jid))
+        .cloned();
     let subtitle: SharedString = selected_chat
         .map(|chat| {
             if chat.is_group {
@@ -39,25 +51,95 @@ pub(super) fn conversation_header(
         .child(
             div()
                 .flex()
-                .flex_col()
-                .gap(px(2.0))
+                .items_center()
+                .gap(px(9.0))
                 .min_w(px(0.0))
+                .child(header_avatar(avatar_label, avatar_media, palette))
                 .child(
                     div()
-                        .text_sm()
-                        .text_color(palette.text)
-                        .truncate()
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(palette.text_muted)
-                        .truncate()
-                        .child(subtitle),
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .min_w(px(0.0))
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(palette.text)
+                                .truncate()
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(palette.text_muted)
+                                .truncate()
+                                .child(subtitle),
+                        ),
                 ),
         )
         .child(div().text_xs().text_color(palette.text_muted).child(detail))
+}
+
+fn header_avatar(label: SharedString, media: Option<MessageMedia>, palette: Palette) -> AnyElement {
+    let fallback_label = label.clone();
+    div()
+        .flex_none()
+        .w(px(34.0))
+        .h(px(34.0))
+        .rounded(px(17.0))
+        .overflow_hidden()
+        .child(media.map_or_else(
+            || avatar_initials(label, palette).into_any_element(),
+            |media| {
+                img(Arc::new(Image::from_bytes(
+                    image_format(media.format),
+                    media.bytes,
+                )))
+                .w(px(34.0))
+                .h(px(34.0))
+                .object_fit(ObjectFit::Cover)
+                .with_fallback(move || {
+                    avatar_initials(fallback_label.clone(), palette).into_any_element()
+                })
+                .into_any_element()
+            },
+        ))
+        .into_any_element()
+}
+
+fn avatar_initials(label: SharedString, palette: Palette) -> impl IntoElement {
+    div()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(palette.surface_active)
+        .border_1()
+        .border_color(palette.border_variant)
+        .text_color(palette.text)
+        .text_xs()
+        .child(label)
+}
+
+fn avatar_label(name: &str) -> String {
+    let mut initials = name
+        .split_whitespace()
+        .filter_map(|part| part.chars().next())
+        .take(2)
+        .collect::<String>();
+    if initials.is_empty() {
+        initials = "?".to_string();
+    }
+    initials.to_uppercase()
+}
+
+fn image_format(format: MessageMediaFormat) -> ImageFormat {
+    match format {
+        MessageMediaFormat::Png => ImageFormat::Png,
+        MessageMediaFormat::Jpeg => ImageFormat::Jpeg,
+        MessageMediaFormat::Webp => ImageFormat::Webp,
+        MessageMediaFormat::Gif => ImageFormat::Gif,
+    }
 }
 
 pub(super) fn message_actions(
@@ -116,6 +198,11 @@ pub(super) fn message_actions(
                 )
                 .child("Reply"),
         )
+        .child(reaction_button("👍", palette, cx))
+        .child(reaction_button("❤️", palette, cx))
+        .child(reaction_button("😂", palette, cx))
+        .child(reaction_button("🙏", palette, cx))
+        .child(reaction_button("", palette, cx).child("Clear"))
         .child(
             div()
                 .id("copy-btn")
@@ -209,6 +296,44 @@ pub(super) fn message_actions(
                 .child("Delete"),
         )
         .into_any_element()
+}
+
+fn reaction_button(
+    emoji: &'static str,
+    palette: Palette,
+    cx: &mut Context<WhatsAppViewer>,
+) -> gpui::Stateful<gpui::Div> {
+    let button_id = match emoji {
+        "👍" => "reaction-thumbs-up-btn",
+        "❤️" => "reaction-heart-btn",
+        "😂" => "reaction-laugh-btn",
+        "🙏" => "reaction-pray-btn",
+        "" => "reaction-clear-btn",
+        _ => "reaction-custom-btn",
+    };
+
+    div()
+        .id(button_id)
+        .h(px(24.0))
+        .px(px(7.0))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.0))
+        .border_1()
+        .border_color(palette.border)
+        .bg(palette.surface)
+        .text_color(palette.text)
+        .text_sm()
+        .cursor_pointer()
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _, window, cx| {
+                this.react_to_selected_message(emoji);
+                this.focus_handle.focus(window);
+                cx.notify();
+            }),
+        )
 }
 
 fn preview(text: &str) -> String {

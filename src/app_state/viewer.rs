@@ -1,4 +1,7 @@
-use std::sync::mpsc::{self, Receiver};
+use std::{
+    collections::HashSet,
+    sync::mpsc::{self, Receiver},
+};
 
 use gpui::{
     px, App, Context, FocusHandle, Focusable, ListAlignment, ListOffset, ListState,
@@ -17,6 +20,8 @@ use super::{
     ConnectionState, ScrollbarDrag,
 };
 
+const PROFILE_PICTURE_SYNC_BATCH_SIZE: usize = 25;
+
 pub struct WhatsAppViewer {
     pub focus_handle: FocusHandle,
     pub state: ConnectionState,
@@ -33,6 +38,7 @@ pub struct WhatsAppViewer {
     pub(super) events_rx: Receiver<AppEvent>,
     pub(super) command_tx: RuntimeCommandSender,
     pub(super) contact_name_sync_requested: bool,
+    pub(super) requested_profile_pictures: HashSet<String>,
     pub(super) worker_finished: bool,
 }
 
@@ -66,6 +72,7 @@ impl WhatsAppViewer {
             events_rx,
             command_tx,
             contact_name_sync_requested: false,
+            requested_profile_pictures: HashSet::new(),
             worker_finished: false,
         }
     }
@@ -158,6 +165,56 @@ impl WhatsAppViewer {
             }
             Err(error) => {
                 self.command_status = Some(format!("Runtime command failed: {error}"));
+            }
+        }
+    }
+
+    pub fn react_to_selected_message(&mut self, emoji: &str) {
+        let Some(chat_jid) = self.chat.selected_chat.clone() else {
+            return;
+        };
+        let Some(message) = self.chat.selected_message().cloned() else {
+            return;
+        };
+        if message.status == MessageStatus::Deleted {
+            return;
+        }
+
+        match self.command_tx.send(RuntimeCommand::ReactToMessage {
+            chat_jid,
+            message_id: message.id,
+            sender: message.sender,
+            from_me: message.from_me,
+            emoji: emoji.to_string(),
+        }) {
+            Ok(()) => {
+                self.command_status = Some(format!("Reacting {emoji}"));
+            }
+            Err(error) => {
+                self.command_status = Some(format!("Runtime command failed: {error}"));
+            }
+        }
+    }
+
+    pub(super) fn sync_profile_pictures(&mut self) {
+        let jids = self
+            .chat
+            .profile_picture_jids()
+            .into_iter()
+            .filter(|jid| self.chat.profile_picture_media(jid).is_none())
+            .filter(|jid| self.requested_profile_pictures.insert(jid.clone()))
+            .collect::<Vec<_>>();
+        if jids.is_empty() {
+            return;
+        }
+
+        for chunk in jids.chunks(PROFILE_PICTURE_SYNC_BATCH_SIZE) {
+            if let Err(error) = self.command_tx.send(RuntimeCommand::SyncProfilePictures {
+                jids: chunk.to_vec(),
+            }) {
+                self.command_status =
+                    Some(format!("Profile picture sync failed to queue: {error}"));
+                break;
             }
         }
     }

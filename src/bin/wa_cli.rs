@@ -70,6 +70,9 @@ fn main() -> Result<()> {
                     reaction.chat_jid, reaction.message_id, reaction.emoji
                 );
             }
+            AppEvent::ProfilePicture(update) => {
+                println!("Loaded profile picture for {}", update.jid);
+            }
             AppEvent::GroupMetadata { groups } => {
                 println!("Loaded {} participating groups", groups.len());
             }

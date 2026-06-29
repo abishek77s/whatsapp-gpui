@@ -5,9 +5,12 @@ use std::{
 
 use anyhow::{Context as _, Result};
 use tokio::sync::mpsc::UnboundedReceiver;
-use wa_rs::{traits::Backend, Client, RevokeType};
+use wa_rs::{http::HttpRequest, traits::Backend, wa_rs_proto::whatsapp as wa, Client, RevokeType};
 
-use crate::model::{MessageKind, MessageStatus, QuotedMessage, TextMessage};
+use crate::model::{
+    is_group_jid, MessageKind, MessageMedia, MessageMediaFormat, MessageReaction, MessageStatus,
+    ProfilePictureUpdate, QuotedMessage, TextMessage,
+};
 
 use super::{
     contact_sync::sync_contact_names,
@@ -84,13 +87,132 @@ async fn process_command(
                 message_id,
             });
         }
+        RuntimeCommand::ReactToMessage {
+            chat_jid,
+            message_id,
+            sender: target_sender,
+            from_me,
+            emoji,
+        } => {
+            client
+                .wait_for_connected(Duration::from_secs(30))
+                .await
+                .context("WhatsApp is not connected")?;
+            let jid = parse_jid(&chat_jid)?;
+            let reaction = wa::message::ReactionMessage {
+                key: Some(wa::MessageKey {
+                    remote_jid: Some(chat_jid.clone()),
+                    id: Some(message_id.clone()),
+                    from_me: Some(from_me),
+                    participant: if is_group_jid(&chat_jid) && !target_sender.trim().is_empty() {
+                        Some(target_sender)
+                    } else {
+                        None
+                    },
+                }),
+                text: Some(emoji.clone()),
+                sender_timestamp_ms: Some(now_unix_secs().saturating_mul(1000)),
+                ..Default::default()
+            };
+            client
+                .send_message(
+                    jid,
+                    wa::Message {
+                        reaction_message: Some(reaction),
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            let _ = sender.send(AppEvent::MessageReaction(MessageReaction {
+                chat_jid,
+                message_id,
+                emoji,
+            }));
+        }
         RuntimeCommand::SyncContactNames => {
             let (names, collections) = sync_contact_names(client, backend, sender).await?;
             let _ = sender.send(AppEvent::ContactNameSyncFinished { names, collections });
         }
+        RuntimeCommand::SyncProfilePictures { jids } => {
+            sync_profile_pictures(client, sender, jids).await?;
+        }
     }
 
     Ok(())
+}
+
+async fn sync_profile_pictures(
+    client: &Client,
+    sender: &Sender<AppEvent>,
+    jids: Vec<String>,
+) -> Result<()> {
+    client
+        .wait_for_connected(Duration::from_secs(30))
+        .await
+        .context("WhatsApp is not connected")?;
+
+    for jid in jids {
+        let Ok(parsed_jid) = parse_jid(&jid) else {
+            continue;
+        };
+        match client
+            .contacts()
+            .get_profile_picture(&parsed_jid, true)
+            .await
+        {
+            Ok(Some(profile_picture)) if !profile_picture.url.trim().is_empty() => {
+                let media = fetch_profile_picture_media(client, &profile_picture.url).await;
+                let _ = sender.send(AppEvent::ProfilePicture(ProfilePictureUpdate {
+                    jid,
+                    url: profile_picture.url,
+                    media,
+                }));
+            }
+            Ok(_) => {}
+            Err(error) => {
+                log::debug!("profile picture lookup failed for {jid}: {error:#}");
+            }
+        }
+    }
+
+    Ok(())
+}
+
+async fn fetch_profile_picture_media(client: &Client, url: &str) -> Option<MessageMedia> {
+    match client.http_client.execute(HttpRequest::get(url)).await {
+        Ok(response) if response.status_code < 300 => {
+            let format = media_format_from_bytes(&response.body)?;
+            Some(MessageMedia {
+                format,
+                bytes: response.body,
+            })
+        }
+        Ok(response) => {
+            log::debug!(
+                "profile picture fetch failed with status {}",
+                response.status_code
+            );
+            None
+        }
+        Err(error) => {
+            log::debug!("profile picture fetch failed: {error:#}");
+            None
+        }
+    }
+}
+
+fn media_format_from_bytes(bytes: &[u8]) -> Option<MessageMediaFormat> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        Some(MessageMediaFormat::Png)
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some(MessageMediaFormat::Jpeg)
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some(MessageMediaFormat::Webp)
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some(MessageMediaFormat::Gif)
+    } else {
+        None
+    }
 }
 
 async fn send_outbound_text(
@@ -118,6 +240,7 @@ async fn send_outbound_text(
         text: text.clone(),
         kind: MessageKind::Text,
         reactions: Vec::new(),
+        media: None,
         status: MessageStatus::Sending,
     }));
 

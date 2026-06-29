@@ -1,6 +1,14 @@
-use gpui::{div, prelude::*, px, uniform_list, AnyElement, Context, MouseButton, SharedString};
+use std::sync::Arc;
 
-use crate::{app_state::WhatsAppViewer, model::ChatSummary};
+use gpui::{
+    div, img, prelude::*, px, uniform_list, AnyElement, Context, Image, ImageFormat, MouseButton,
+    ObjectFit, SharedString,
+};
+
+use crate::{
+    app_state::WhatsAppViewer,
+    model::{ChatSummary, MessageMedia, MessageMediaFormat},
+};
 
 use super::{
     palette::Palette,
@@ -51,6 +59,7 @@ pub(super) fn chat_list(
                                     index,
                                     chat,
                                     this.chat.selected_chat.as_deref() == Some(chat.jid.as_str()),
+                                    this.chat.profile_picture_media(&chat.jid).cloned(),
                                     palette,
                                     cx,
                                 ))
@@ -73,6 +82,7 @@ fn chat_row(
     index: usize,
     chat: &ChatSummary,
     selected: bool,
+    avatar_media: Option<MessageMedia>,
     palette: Palette,
     cx: &mut Context<WhatsAppViewer>,
 ) -> impl IntoElement {
@@ -92,12 +102,13 @@ fn chat_row(
         "Direct".into()
     };
     let unread = chat.unread_count;
+    let avatar_label: SharedString = avatar_label(&chat.title).into();
 
     div()
         .id(("chat", index))
         .flex()
-        .flex_col()
-        .gap(px(4.0))
+        .items_center()
+        .gap(px(9.0))
         .w_full()
         .min_w(px(0.0))
         .h(px(58.0))
@@ -120,53 +131,124 @@ fn chat_row(
                 cx.notify();
             }),
         )
+        .child(chat_avatar(avatar_label, avatar_media, palette))
         .child(
             div()
                 .flex()
-                .items_center()
-                .gap(px(8.0))
+                .flex_col()
+                .gap(px(4.0))
+                .min_w(px(0.0))
+                .flex_grow()
                 .child(
                     div()
-                        .min_w(px(0.0))
-                        .flex_grow()
-                        .text_color(palette.text)
-                        .text_sm()
-                        .truncate()
-                        .child(title),
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .min_w(px(0.0))
+                                .flex_grow()
+                                .text_color(palette.text)
+                                .text_sm()
+                                .truncate()
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .max_w(px(82.0))
+                                .text_color(palette.text_muted)
+                                .text_xs()
+                                .truncate()
+                                .child(meta),
+                        )
+                        .when(unread > 0, |this| {
+                            this.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .max_w(px(44.0))
+                                    .h(px(18.0))
+                                    .px(px(6.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(4.0))
+                                    .bg(palette.accent)
+                                    .text_color(palette.app_bg)
+                                    .text_xs()
+                                    .child(format!("{unread}")),
+                            )
+                        }),
                 )
                 .child(
                     div()
-                        .flex_shrink_0()
-                        .max_w(px(82.0))
                         .text_color(palette.text_muted)
                         .text_xs()
+                        .line_height(px(16.0))
                         .truncate()
-                        .child(meta),
-                )
-                .when(unread > 0, |this| {
-                    this.child(
-                        div()
-                            .flex_shrink_0()
-                            .max_w(px(44.0))
-                            .h(px(18.0))
-                            .px(px(6.0))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(4.0))
-                            .bg(palette.accent)
-                            .text_color(palette.app_bg)
-                            .text_xs()
-                            .child(format!("{unread}")),
-                    )
-                }),
+                        .child(preview),
+                ),
         )
-        .child(
-            div()
-                .text_color(palette.text_muted)
-                .text_xs()
-                .line_height(px(16.0))
-                .truncate()
-                .child(preview),
-        )
+}
+
+fn chat_avatar(label: SharedString, media: Option<MessageMedia>, palette: Palette) -> AnyElement {
+    let fallback_label = label.clone();
+    div()
+        .flex_none()
+        .w(px(36.0))
+        .h(px(36.0))
+        .rounded(px(18.0))
+        .overflow_hidden()
+        .child(media.map_or_else(
+            || avatar_initials(label, palette).into_any_element(),
+            |media| {
+                img(Arc::new(Image::from_bytes(
+                    image_format(media.format),
+                    media.bytes,
+                )))
+                .w(px(36.0))
+                .h(px(36.0))
+                .object_fit(ObjectFit::Cover)
+                .with_fallback(move || {
+                    avatar_initials(fallback_label.clone(), palette).into_any_element()
+                })
+                .into_any_element()
+            },
+        ))
+        .into_any_element()
+}
+
+fn avatar_initials(label: SharedString, palette: Palette) -> impl IntoElement {
+    div()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(palette.surface_active)
+        .border_1()
+        .border_color(palette.border_variant)
+        .text_color(palette.text)
+        .text_xs()
+        .child(label)
+}
+
+fn avatar_label(name: &str) -> String {
+    let mut initials = name
+        .split_whitespace()
+        .filter_map(|part| part.chars().next())
+        .take(2)
+        .collect::<String>();
+    if initials.is_empty() {
+        initials = "?".to_string();
+    }
+    initials.to_uppercase()
+}
+
+fn image_format(format: MessageMediaFormat) -> ImageFormat {
+    match format {
+        MessageMediaFormat::Png => ImageFormat::Png,
+        MessageMediaFormat::Jpeg => ImageFormat::Jpeg,
+        MessageMediaFormat::Webp => ImageFormat::Webp,
+        MessageMediaFormat::Gif => ImageFormat::Gif,
+    }
 }

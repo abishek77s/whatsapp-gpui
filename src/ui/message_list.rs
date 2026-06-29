@@ -1,8 +1,13 @@
-use gpui::{div, list, prelude::*, px, AnyElement, Context, MouseButton, SharedString};
+use std::sync::Arc;
+
+use gpui::{
+    div, img, list, prelude::*, px, AnyElement, Context, Image, ImageFormat, MouseButton,
+    ObjectFit, SharedString,
+};
 
 use crate::{
     app_state::WhatsAppViewer,
-    model::{MessageKind, MessageStatus, TextMessage},
+    model::{MessageKind, MessageMedia, MessageMediaFormat, MessageStatus, TextMessage},
 };
 
 use super::{
@@ -70,6 +75,7 @@ pub(super) fn message_list(
                             index,
                             message,
                             this.chat.selected_message.as_deref() == Some(message.id.as_str()),
+                            this.chat.profile_picture_media(&message.sender).cloned(),
                             palette,
                             cx,
                         )
@@ -138,6 +144,7 @@ fn message_row(
     index: usize,
     message: &TextMessage,
     selected: bool,
+    avatar_media: Option<MessageMedia>,
     palette: Palette,
     cx: &mut Context<WhatsAppViewer>,
 ) -> impl IntoElement {
@@ -167,7 +174,7 @@ fn message_row(
                 .max_w(px(520.0))
                 .when(from_me, |this| this.justify_end())
                 .when(!from_me, |this| {
-                    this.child(avatar(avatar_label.clone(), palette))
+                    this.child(avatar(avatar_label.clone(), avatar_media.clone(), palette))
                 })
                 .child(
                     div()
@@ -248,20 +255,46 @@ fn message_row(
                                 }),
                         ),
                 )
-                .when(from_me, |this| this.child(avatar(avatar_label, palette))),
+                .when(from_me, |this| {
+                    this.child(avatar(avatar_label, avatar_media, palette))
+                }),
         )
 }
 
-fn avatar(label: SharedString, palette: Palette) -> impl IntoElement {
+fn avatar(label: SharedString, media: Option<MessageMedia>, palette: Palette) -> AnyElement {
+    let fallback_label = label.clone();
     div()
         .flex_none()
         .w(px(30.0))
         .h(px(30.0))
         .mb(px(2.0))
+        .rounded(px(15.0))
+        .overflow_hidden()
+        .child(media.map_or_else(
+            || avatar_initials(label, palette).into_any_element(),
+            |media| {
+                img(Arc::new(Image::from_bytes(
+                    image_format(media.format),
+                    media.bytes,
+                )))
+                .w(px(30.0))
+                .h(px(30.0))
+                .object_fit(ObjectFit::Cover)
+                .with_fallback(move || {
+                    avatar_initials(fallback_label.clone(), palette).into_any_element()
+                })
+                .into_any_element()
+            },
+        ))
+        .into_any_element()
+}
+
+fn avatar_initials(label: SharedString, palette: Palette) -> impl IntoElement {
+    div()
+        .size_full()
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(15.0))
         .bg(palette.surface_active)
         .border_1()
         .border_color(palette.border_variant)
@@ -300,7 +333,57 @@ fn message_body(
                 .bg(palette.panel)
                 .text_color(palette.text_muted)
         })
-        .child(text)
+        .when_else(
+            matches!(message.kind, MessageKind::Sticker),
+            |this| {
+                this.child(
+                    sticker_media(message.media.as_ref(), palette)
+                        .unwrap_or_else(|| div().child(text.clone()).into_any_element()),
+                )
+            },
+            |this| this.child(text.clone()),
+        )
+}
+
+fn sticker_media(media: Option<&MessageMedia>, palette: Palette) -> Option<AnyElement> {
+    let media = media?;
+    Some(
+        div()
+            .w(px(132.0))
+            .h(px(132.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.0))
+            .bg(palette.panel)
+            .overflow_hidden()
+            .child(
+                img(Arc::new(Image::from_bytes(
+                    image_format(media.format),
+                    media.bytes.clone(),
+                )))
+                .w(px(128.0))
+                .h(px(128.0))
+                .object_fit(ObjectFit::Contain)
+                .with_fallback(move || {
+                    div()
+                        .text_color(palette.text_muted)
+                        .text_sm()
+                        .child("sticker received")
+                        .into_any_element()
+                }),
+            )
+            .into_any_element(),
+    )
+}
+
+fn image_format(format: MessageMediaFormat) -> ImageFormat {
+    match format {
+        MessageMediaFormat::Png => ImageFormat::Png,
+        MessageMediaFormat::Jpeg => ImageFormat::Jpeg,
+        MessageMediaFormat::Webp => ImageFormat::Webp,
+        MessageMediaFormat::Gif => ImageFormat::Gif,
+    }
 }
 
 fn avatar_label(name: &str) -> String {

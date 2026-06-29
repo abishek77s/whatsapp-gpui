@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::{
     chat_title_from_jid, is_group_jid, ChatSummary, ComposeMode, ContactNameUpdate,
-    GroupChatMetadata, IncomingChat, MessageReaction, MessageStatus, TextMessage,
+    GroupChatMetadata, IncomingChat, MessageMedia, MessageReaction, MessageStatus,
+    ProfilePictureUpdate, TextMessage,
 };
 
 use super::InputTarget;
@@ -28,6 +29,8 @@ pub struct ChatStore {
     pub cursor_pos: usize,
     pub selected_range: Option<Range<usize>>,
     contact_names: HashMap<String, String>,
+    profile_pictures: HashMap<String, String>,
+    profile_picture_media: HashMap<String, crate::model::MessageMedia>,
     message_indices_by_chat: HashMap<String, Vec<usize>>,
     message_index_by_chat_and_id: HashMap<String, HashMap<String, usize>>,
     seen_messages: HashSet<String>,
@@ -50,6 +53,10 @@ pub(super) struct PersistentChatStore {
     selected_chat: Option<String>,
     #[serde(default)]
     contact_names: HashMap<String, String>,
+    #[serde(default)]
+    profile_pictures: HashMap<String, String>,
+    #[serde(default)]
+    profile_picture_media: HashMap<String, MessageMedia>,
 }
 
 impl ChatStore {
@@ -59,6 +66,8 @@ impl ChatStore {
             messages: persistent.messages,
             selected_chat: persistent.selected_chat,
             contact_names: persistent.contact_names,
+            profile_pictures: persistent.profile_pictures,
+            profile_picture_media: persistent.profile_picture_media,
             ..Default::default()
         };
 
@@ -80,11 +89,13 @@ impl ChatStore {
 
     pub(super) fn to_persistent(&self) -> PersistentChatStore {
         PersistentChatStore {
-            version: 2,
+            version: 4,
             chats: self.chats.clone(),
             messages: self.messages.clone(),
             selected_chat: self.selected_chat.clone(),
             contact_names: self.contact_names.clone(),
+            profile_pictures: self.profile_pictures.clone(),
+            profile_picture_media: self.profile_picture_media.clone(),
         }
     }
 
@@ -247,6 +258,48 @@ impl ChatStore {
 
         self.messages[index].reactions.push(emoji.to_string());
         true
+    }
+
+    pub fn apply_profile_picture(&mut self, update: ProfilePictureUpdate) -> bool {
+        let jid = update.jid.trim();
+        let url = update.url.trim();
+        if jid.is_empty() || url.is_empty() {
+            return false;
+        }
+
+        let mut changed = false;
+        if self.profile_pictures.get(jid).map(String::as_str) != Some(url) {
+            self.profile_pictures
+                .insert(jid.to_string(), url.to_string());
+            changed = true;
+        }
+        if let Some(media) = update.media {
+            if self.profile_picture_media.get(jid) != Some(&media) {
+                self.profile_picture_media.insert(jid.to_string(), media);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    pub fn profile_picture_url(&self, jid: &str) -> Option<&str> {
+        self.profile_pictures.get(jid).map(String::as_str)
+    }
+
+    pub fn profile_picture_media(&self, jid: &str) -> Option<&crate::model::MessageMedia> {
+        self.profile_picture_media.get(jid)
+    }
+
+    pub fn profile_picture_jids(&self) -> Vec<String> {
+        let mut jids = HashSet::new();
+        for chat in &self.chats {
+            collect_profile_jid(&mut jids, &chat.jid);
+        }
+        for message in &self.messages {
+            collect_profile_jid(&mut jids, &message.sender);
+            collect_profile_jid(&mut jids, &message.chat_jid);
+        }
+        jids.into_iter().collect()
     }
 
     pub fn mark_message_sent(
@@ -599,6 +652,15 @@ impl ChatStore {
                     + message.sender.capacity()
                     + message.sender_display_name.capacity()
                     + message.text.capacity()
+                    + message
+                        .media
+                        .as_ref()
+                        .map_or(0, |media| media.bytes.capacity())
+                    + message
+                        .reactions
+                        .iter()
+                        .map(String::capacity)
+                        .sum::<usize>()
                     + match &message.status {
                         MessageStatus::Failed(error) => error.capacity(),
                         _ => 0,
@@ -636,6 +698,19 @@ impl ChatStore {
                 .iter()
                 .map(|(jid, name)| jid.capacity() + name.capacity())
                 .sum::<usize>();
+        let profile_pictures_heap = self.profile_pictures.capacity() * 2 * size_of::<String>()
+            + self
+                .profile_pictures
+                .iter()
+                .map(|(jid, url)| jid.capacity() + url.capacity())
+                .sum::<usize>();
+        let profile_picture_media_heap = self.profile_picture_media.capacity()
+            * (size_of::<String>() + size_of::<crate::model::MessageMedia>())
+            + self
+                .profile_picture_media
+                .iter()
+                .map(|(jid, media)| jid.capacity() + media.bytes.capacity())
+                .sum::<usize>();
         let selected_heap = self.selected_chat.as_ref().map_or(0, String::capacity)
             + self.selected_message.as_ref().map_or(0, String::capacity)
             + self.composer_text.capacity()
@@ -667,6 +742,8 @@ impl ChatStore {
                 + id_index_heap
                 + seen_heap
                 + contact_names_heap
+                + profile_pictures_heap
+                + profile_picture_media_heap
                 + selected_heap,
         }
     }
@@ -700,6 +777,13 @@ fn non_empty_trimmed(value: &str) -> Option<String> {
     }
 }
 
+fn collect_profile_jid(jids: &mut HashSet<String>, jid: &str) {
+    let jid = jid.trim();
+    if jid.contains('@') {
+        jids.insert(jid.to_string());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -720,6 +804,7 @@ mod tests {
             text: text.to_string(),
             kind: MessageKind::Text,
             reactions: Vec::new(),
+            media: None,
             status: if from_me {
                 MessageStatus::Sent
             } else {

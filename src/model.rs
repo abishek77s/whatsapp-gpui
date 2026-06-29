@@ -57,7 +57,23 @@ pub struct TextMessage {
     pub kind: MessageKind,
     #[serde(default)]
     pub reactions: Vec<String>,
+    #[serde(default, skip_serializing)]
+    pub media: Option<MessageMedia>,
     pub status: MessageStatus,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct MessageMedia {
+    pub format: MessageMediaFormat,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub enum MessageMediaFormat {
+    Png,
+    Jpeg,
+    Webp,
+    Gif,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -76,6 +92,13 @@ pub struct MessageReaction {
     pub chat_jid: String,
     pub message_id: String,
     pub emoji: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct ProfilePictureUpdate {
+    pub jid: String,
+    pub url: String,
+    pub media: Option<MessageMedia>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]

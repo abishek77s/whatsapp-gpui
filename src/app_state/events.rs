@@ -108,6 +108,7 @@ impl WhatsAppViewer {
                         }
                     }
                 }
+                self.sync_profile_pictures();
                 false
             }
             AppEvent::LoggedOut { reason } => {
@@ -129,6 +130,7 @@ impl WhatsAppViewer {
                     self.message_list_state
                         .reset(self.chat.selected_message_count());
                 }
+                self.sync_profile_pictures();
                 self.command_status = Some(format!("Imported {count} messages"));
                 true
             }
@@ -144,6 +146,9 @@ impl WhatsAppViewer {
                         .unwrap_or_else(|| self.message_list_state.item_count());
                     self.message_list_state.splice(index..index, 1);
                 }
+                if merged {
+                    self.sync_profile_pictures();
+                }
                 merged
             }
             AppEvent::MessageReaction(reaction) => {
@@ -155,8 +160,19 @@ impl WhatsAppViewer {
                 }
                 applied
             }
+            AppEvent::ProfilePicture(update) => {
+                let jid = update.jid.clone();
+                let applied = self.chat.apply_profile_picture(update);
+                if applied {
+                    self.message_list_state
+                        .reset(self.chat.selected_message_count());
+                    self.command_status = Some(format!("Loaded profile picture for {jid}"));
+                }
+                applied
+            }
             AppEvent::GroupMetadata { groups } => {
                 self.chat.apply_group_metadata(groups);
+                self.sync_profile_pictures();
                 true
             }
             AppEvent::ContactName(update) => {

@@ -1,13 +1,16 @@
 use wa_rs::{
-    proto_helpers::MessageExt, types::events::LazyConversation, wa_rs_proto::whatsapp as wa,
+    proto_helpers::MessageExt, types::events::LazyConversation, wa_rs_proto::whatsapp as wa, Client,
 };
 
 use crate::model::{
     chat_title_from_jid, is_group_jid, sender_display_name, IncomingChat, MessageKind,
-    MessageReaction, MessageStatus, TextMessage,
+    MessageMedia, MessageMediaFormat, MessageReaction, MessageStatus, TextMessage,
 };
 
-pub(super) fn history_chat_from_lazy(lazy: LazyConversation) -> Option<IncomingChat> {
+pub(super) async fn history_chat_from_lazy(
+    lazy: LazyConversation,
+    client: &Client,
+) -> Option<IncomingChat> {
     let conversation = lazy.get()?;
     let jid = conversation.id.clone();
     let is_group = is_group_jid(&jid);
@@ -19,7 +22,12 @@ pub(super) fn history_chat_from_lazy(lazy: LazyConversation) -> Option<IncomingC
         };
         if let Some(reaction) = reaction_from_web_message(&jid, web_message) {
             reactions.push(reaction);
-        } else if let Some(message) = text_message_from_web_message(&jid, web_message) {
+        } else if let Some(mut message) = text_message_from_web_message(&jid, web_message) {
+            if matches!(message.kind, MessageKind::Sticker) && message.media.is_none() {
+                if let Some(proto_message) = web_message.message.as_ref() {
+                    message.media = downloadable_sticker_media(client, proto_message).await;
+                }
+            }
             messages.push(message);
         }
     }
@@ -91,6 +99,7 @@ fn text_message_from_web_message(
         text,
         kind,
         reactions: Vec::new(),
+        media: message_media(message),
         status: if from_me {
             MessageStatus::Sent
         } else {
@@ -148,6 +157,47 @@ pub(super) fn display_content(message: &wa::Message) -> Option<(MessageKind, Str
     }
 
     None
+}
+
+pub(super) fn message_media(message: &wa::Message) -> Option<MessageMedia> {
+    let base = message.get_base_message();
+    let sticker = base.sticker_message.as_ref()?;
+    sticker.png_thumbnail.as_ref().map(|bytes| MessageMedia {
+        format: MessageMediaFormat::Png,
+        bytes: bytes.clone(),
+    })
+}
+
+pub(super) async fn downloadable_sticker_media(
+    client: &Client,
+    message: &wa::Message,
+) -> Option<MessageMedia> {
+    if let Some(media) = message_media(message) {
+        return Some(media);
+    }
+
+    let sticker = message.get_base_message().sticker_message.as_ref()?;
+    match client.download(sticker.as_ref()).await {
+        Ok(bytes) => Some(MessageMedia {
+            format: media_format_from_mime(sticker.mimetype.as_deref())
+                .unwrap_or(MessageMediaFormat::Webp),
+            bytes,
+        }),
+        Err(error) => {
+            log::debug!("failed to download sticker media: {error:#}");
+            None
+        }
+    }
+}
+
+fn media_format_from_mime(mime: Option<&str>) -> Option<MessageMediaFormat> {
+    match mime {
+        Some("image/png") => Some(MessageMediaFormat::Png),
+        Some("image/jpeg") | Some("image/jpg") => Some(MessageMediaFormat::Jpeg),
+        Some("image/webp") => Some(MessageMediaFormat::Webp),
+        Some("image/gif") => Some(MessageMediaFormat::Gif),
+        _ => None,
+    }
 }
 
 fn non_empty_trimmed(value: &str) -> Option<String> {
